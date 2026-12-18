@@ -103,6 +103,7 @@ def create_lead(data: LeadInput):
         dup = duplicate(db, item)
         if dup: raise HTTPException(409, f"Duplicate lead matches existing record {dup}.")
         stamp = now(); db.execute("INSERT INTO leads VALUES(?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item)))
+        db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"application",stamp,json.dumps({"lead_source":item["source"]})))
     return unpack((json.dumps(item), stamp, stamp))
 
 
@@ -117,11 +118,14 @@ def get_lead(lead_id: str):
 def update_lead(lead_id: str, data: LeadInput):
     item = data.model_dump(); item["id"] = lead_id
     with database() as db:
-        row = db.execute("SELECT created FROM leads WHERE id=?", (lead_id,)).fetchone()
+        row = db.execute("SELECT created,data FROM leads WHERE id=?", (lead_id,)).fetchone()
         if not row: raise HTTPException(404, "Lead not found.")
         dup = duplicate(db, item, lead_id)
         if dup: raise HTTPException(409, f"Duplicate lead matches existing record {dup}.")
-        stamp = now(); db.execute("UPDATE leads SET updated=?,data=? WHERE id=?", (stamp, json.dumps(item), lead_id)); created = row[0]
+        old = json.loads(row[1]); stamp = now(); db.execute("UPDATE leads SET updated=?,data=? WHERE id=?", (stamp, json.dumps(item), lead_id)); created = row[0]
+        if item["status"] != old.get("status"):
+            event = "lead_qualified" if item["status"] == "Qualified" else "lead_disqualified" if item["status"] == "Disqualified" else "lead_status_changed"
+            db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,event,item["campaign_id"],lead_id,"application",stamp,json.dumps({"from":old.get("status"),"to":item["status"]})))
     return unpack((json.dumps(item), created, stamp))
 
 
@@ -162,6 +166,7 @@ def import_csv(data: dict):
                     item = LeadInput.model_validate(raw).model_dump(); item["id"] = uuid4().hex; found = duplicate(db, item)
                     if found: duplicates.append({"row": line, "existing_id": found}); continue
                     stamp=now(); db.execute("INSERT INTO leads VALUES(?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item))); created.append(item["id"])
+                    db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"imported",stamp,json.dumps({"lead_source":item["source"],"imported_at":stamp})))
                 except Exception as exc: errors.append({"row": line, "error": str(exc)[:300]})
         return {"created": len(created), "ids": created, "duplicates": duplicates, "errors": errors}
     except csv.Error as exc: raise HTTPException(422, "Malformed CSV.") from exc

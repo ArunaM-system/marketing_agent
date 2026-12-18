@@ -18,6 +18,7 @@ from .models import Brief, CHANNELS, Edit, RequestRun, Review
 from .outreach import router
 from .leads import router as leads_router
 from .integrations import router as integrations_router
+from .analytics import router as analytics_router
 from .planner import local_plan
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,8 @@ app = FastAPI(title="Adople Campaign Studio", version="1.0.0", lifespan=lifespan
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 app.include_router(router)
 app.include_router(leads_router)
+app.include_router(integrations_router)
+app.include_router(analytics_router)
 
 
 @app.middleware("http")

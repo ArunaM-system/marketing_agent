@@ -50,6 +50,16 @@ sending endpoints fail closed, and no provider success is fabricated. The existi
 opt-out-gated email preview is for manual handoff only; it does not send. Provider delivery, opens and
 clicks are not measured.
 
+## Stage 6 measurement
+
+Analytics aggregates actual SQLite lead records and recorded events. Qualification rate is qualified leads
+divided by all leads created in the selected UTC period; customer conversion is leads marked Converted
+divided by all leads created in that period. A zero denominator is unavailable, not 0%. Campaign/date
+filters, source comparisons, events, and CSV/JSON reports are available. Imported metrics retain their
+import source and timestamp. Email metrics require imported provider-attributed event records; no opens,
+clicks, revenue, ROI, or delivery are inferred. Recommendations cite their data and mark sparse-data advice
+as a hypothesis; they never change a campaign or spend automatically.
+
 
 ## Brief-only and optional Claude live research
 

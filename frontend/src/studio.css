@@ -29,6 +29,11 @@
 .leadfields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .leadfields label { display:grid; gap:5px; font-weight:550; }
 .integrationmap { display:grid; grid-template-columns:1fr 2fr; align-items:center; gap:12px; padding:8px 0; }
+.kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin:16px 0; }
+.kpi { display:grid; padding:18px; gap:8px; }
+.kpi strong { font-size:27px; color:#1d55df; }
+.analytics-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:14px; }
+.leadtoolbar label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
 @media(max-width:760px) { .leadtablehead {display:none}.leadrow {grid-template-columns:1fr 1fr;gap:8px}.leadname {grid-column:1/-1}.leadtoolbar select {flex:1}.leadfields {grid-template-columns:1fr} }
 body,
 h1,

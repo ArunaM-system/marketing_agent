@@ -22,6 +22,7 @@ import {
   LockKeyhole,
   ContactRound,
   Cable,
+  ChartNoAxesCombined,
 } from 'lucide-react';
 import '@fontsource-variable/geist';
 import { api, Brief, Campaign, count, date, download, initials, modes, Workspace } from './core';
@@ -31,15 +32,17 @@ import { Optout, Suppressions } from './Outreach';
 import { Empty, ErrorLine, Modal, Status } from './shared';
 import { Leads } from './Leads';
 import { Integrations } from './Integrations';
+import { Analytics } from './Analytics';
 import './studio.css';
 
-type Page = 'Campaigns' | 'Approvals' | 'Opt-outs' | 'Leads' | 'Integrations' | 'New campaign' | 'Agent report';
+type Page = 'Campaigns' | 'Approvals' | 'Opt-outs' | 'Leads' | 'Integrations' | 'Analytics' | 'New campaign' | 'Agent report';
 const nav = [
   ['Campaigns', FolderOpen],
   ['Approvals', ClipboardCheck],
   ['Opt-outs', Ban],
   ['Leads', ContactRound],
   ['Integrations', Cable],
+  ['Analytics', ChartNoAxesCombined],
 ] as const;
 function Listing({
   data,
@@ -403,6 +406,7 @@ function App() {
           )}
           {page === 'Leads' && <Leads campaigns={workspace.runs} notify={notify} />}
           {page === 'Integrations' && <Integrations notify={notify} />}
+          {page === 'Analytics' && <Analytics campaigns={workspace.runs} />}
           {(page === 'Campaigns' || page === 'Approvals') && (
             <Listing key={page} data={workspace} queue={page === 'Approvals'} open={open} />
           )}

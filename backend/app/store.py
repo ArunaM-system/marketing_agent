@@ -48,6 +48,16 @@ def init():
                 FOREIGN KEY(campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs(state,updated);
+            CREATE TABLE IF NOT EXISTS integration_config(
+                provider TEXT PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analytics_events(
+                id TEXT PRIMARY KEY, event TEXT NOT NULL, campaign_id TEXT NOT NULL DEFAULT '',
+                lead_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, occurred TEXT NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS analytics_event_time_idx ON analytics_events(occurred,event);
+            CREATE INDEX IF NOT EXISTS analytics_campaign_idx ON analytics_events(campaign_id,occurred);
         """)
         for (data,) in db.execute("SELECT data FROM campaigns").fetchall():
             run = json.loads(data)
