@@ -1,0 +1,122 @@
+export type Brief = {
+  company: string;
+  website: string;
+  industry: string;
+  market: string;
+  goal: string;
+  products: string;
+  channels: string[];
+  voice: string;
+  policies: string[];
+};
+export type Draft = { channel: string; title: string; body: string };
+export type Review = {
+  decision: 'approved' | 'pending' | 'changes';
+  reviewer?: string;
+  note?: string;
+  time?: string;
+};
+export type Summary = {
+  id: string;
+  created: string;
+  mode: 'sample' | 'local' | 'live';
+  status: 'ready' | 'running' | 'failed';
+  brief: Brief;
+  reviews: Record<string, Review>;
+};
+export type Report = {
+  summary: string;
+  audience: string;
+  budget: string;
+  keywords: string[];
+  issues: { title: string; impact: string; evidence: string; action: string; sources: number[] }[];
+  contacts: {
+    role: string;
+    name: string;
+    reason: string;
+    reach: string;
+    confidence: string;
+    sources: number[];
+  }[];
+  weeks: { title: string; tasks: string[] }[];
+  metrics: { label: string; baseline: string; target: string }[];
+  drafts: Draft[];
+};
+export type Campaign = Summary & {
+  step: number;
+  error: string;
+  version: number;
+  report: Report;
+  sources: { title: string; url: string; excerpt: string }[];
+  events: { time: string; item: string; action: string; reviewer?: string; note?: string }[];
+  recipients: {
+    id: string;
+    name: string;
+    address: string;
+    channel: string;
+    consent_date: string;
+    source: string;
+  }[];
+};
+export type Workspace = { runs: Summary[]; live: boolean; channels: string[] };
+export type Notice = (s: string) => void;
+export type Commit = (run: Campaign, message?: string) => void;
+export const modes = { sample: 'Sample run', local: 'Brief only', live: 'Claude research' };
+export const statuses = { approved: 'Approved', changes: 'Changes requested', pending: 'Needs review' };
+export const date = (s: string) =>
+  new Date(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+export const initials = (s: string) =>
+  s
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((x) => x[0])
+    .join('')
+    .toUpperCase();
+export const endpoint = (r: Campaign, path: string) => '/runs/' + r.id + '/' + path;
+export const count = (r: Summary) =>
+  Object.values(r.reviews).filter((x) => x.decision !== 'approved').length;
+
+export async function api<T>(path: string, body?: unknown, method = body ? 'POST' : 'GET'): Promise<T> {
+  const token = sessionStorage.getItem('access');
+  const res = await fetch('/api' + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Adople': 'studio',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('locked'));
+    throw Error('Enter the correct workspace access code.');
+  }
+  if (!res.ok) {
+    const e = (await res.json().catch(() => ({}))).detail;
+    throw Error(
+      Array.isArray(e)
+        ? e.map((x) => x.loc.slice(1).join(' ') + ' ' + x.msg).join('. ')
+        : e || 'Request failed. Check that FastAPI is running.',
+    );
+  }
+  return res.json();
+}
+export function download(name: string, text: string, type: string) {
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export async function copy(text: string, notify: Notice) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Copied to clipboard');
+  } catch {
+    notify('Clipboard unavailable. Select the text and copy manually.');
+  }
+}

@@ -1,0 +1,12 @@
+services:
+  campaign-studio:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    volumes:
+      - campaigns:/data
+volumes:
+  campaigns:

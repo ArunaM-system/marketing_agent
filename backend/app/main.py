@@ -1,0 +1,141 @@
+from contextlib import asynccontextmanager
+import logging
+import os
+from pathlib import Path
+import secrets
+from urllib.parse import urlsplit
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import claude, store
+from .models import Brief, CHANNELS, Edit, RequestRun, Review
+from .outreach import router
+from .planner import local_plan
+
+ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env")
+log = logging.getLogger("adople")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store.init()
+    if not list(store.summaries()):
+        store.sample()
+    yield
+
+
+app = FastAPI(title="Adople Campaign Studio", version="1.0.0", lifespan=lifespan)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+app.include_router(router)
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    if request.url.path.startswith("/api/"):
+        origin = request.headers.get("origin")
+        if origin and origin not in {
+            f"http://{request.headers.get('host')}",
+            f"https://{request.headers.get('host')}",
+        }:
+            return JSONResponse({"detail": "Cross-origin request refused."}, 403)
+        if request.method not in {"GET", "HEAD"} and request.headers.get("x-adople") != "studio":
+            return JSONResponse({"detail": "Missing studio request header."}, 403)
+        token = os.getenv("STUDIO_TOKEN")
+        if token and not secrets.compare_digest(
+            request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
+        ):
+            return JSONResponse({"detail": "Workspace access code required."}, 401)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/workspace")
+def workspace():
+    return {"runs": list(store.summaries()), "live": claude.configured(), "channels": CHANNELS}
+
+
+@app.get("/api/runs/{key}")
+def get_run(key: str):
+    with store.database() as db:
+        return store.load(db, key)
+
+
+@app.post("/api/sample", status_code=201)
+def new_sample():
+    return store.sample()
+
+
+def run_live(key: str, brief: Brief):
+    def progress(step):
+        with store.change(key) as (_, job):
+            job["step"] = step
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(150, connect=12)) as client:
+            report, sources = claude.research(brief, progress, client)
+        store.finish(key, brief, report, sources)
+    except Exception as exc:
+        error = (
+            str(exc)
+            if isinstance(exc, claude.ResearchError)
+            else "Research failed. Review the brief and retry."
+        )
+        log.error("Campaign %s failed (%s)", key, type(exc).__name__)
+        with store.change(key) as (_, job):
+            job.update(status="failed", error=error)
+
+
+@app.post("/api/runs", status_code=201)
+def new_run(data: RequestRun, tasks: BackgroundTasks):
+    brief = data.brief
+    if data.mode == "live":
+        if not claude.configured():
+            raise HTTPException(503, "Configure ANTHROPIC_API_KEY and restart for live research.")
+        if urlsplit(brief.website).hostname.endswith((".example", ".test", ".invalid")):
+            raise HTTPException(422, "Live research requires a real domain.")
+        job = store.create(brief, data.mode)
+        tasks.add_task(run_live, job["id"], brief)
+        return job
+    report = local_plan(brief)
+    return store.finish(store.create(brief, data.mode)["id"], brief, report, [])
+
+
+@app.patch("/api/runs/{key}/drafts/{channel}")
+def edit_draft(key: str, channel: str, data: Edit):
+    with store.change(key, data.version) as (_, run):
+        draft = next((d for d in run["report"]["drafts"] if d["channel"] == channel), None)
+        if draft is None:
+            raise HTTPException(404, "Draft not found.")
+        if data.body != draft["body"]:
+            draft["body"] = data.body
+            run["reviews"][channel] = {"decision": "pending"}
+            run["events"].append(
+                dict(time=store.now(), item=channel, action="Edited draft. Review reset.")
+            )
+    return run
+
+
+@app.post("/api/runs/{key}/reviews/{item}")
+def review(key: str, item: str, data: Review):
+    with store.change(key, data.version) as (_, run):
+        if item not in run["reviews"]:
+            raise HTTPException(404, "No such review item.")
+        record = dict(time=store.now(), **data.model_dump())
+        run["reviews"][item] = record
+        run["events"].append(dict(item=item, action=data.decision, **record))
+    return run
+
+
+if (ROOT / "static" / "index.html").exists():
+    app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="web")

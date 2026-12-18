@@ -1,0 +1,21 @@
+.venv/
+**/.venv/
+/Adople_AI_Campaign_Studio (1)/
+**/.env
+**/.env.*
+!**/.env.example
+*.db
+*.sqlite
+*.sqlite3*
+backend/data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+*.tsbuildinfo
+.DS_Store
+*.log
