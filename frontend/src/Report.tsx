@@ -23,7 +23,21 @@ import {
   Wallet,
   TriangleAlert,
 } from 'lucide-react';
-import { api, Campaign, Commit, copy, date, Draft, endpoint, modes, Notice, Review } from './core';
+import {
+  api,
+  Campaign,
+  Commit,
+  copy,
+  date,
+  Draft,
+  endpoint,
+  MarketingStrategy,
+  modes,
+  Notice,
+  ResearchFinding,
+  Review,
+  StrategyRecommendation,
+} from './core';
 import { Art, Channel, ErrorLine, Modal, Status } from './shared';
 import { Handoff, Optout, Recipients } from './Outreach';
 
@@ -43,22 +57,192 @@ function Links({ r, refs }: { r: Campaign; refs: number[] }) {
   return (
     <>
       {refs.map((i) => (
-        <a
-          key={i}
-          className="ref"
-          href={r.sources[i - 1]?.url}
-          target="_blank"
-          rel="noreferrer"
-          title={r.sources[i - 1]?.title}
-        >
-          [{i}]
-        </a>
+        r.sources[i - 1] ? (
+          <a
+            key={i}
+            className="ref"
+            href={r.sources[i - 1].url}
+            target="_blank"
+            rel="noreferrer"
+            title={r.sources[i - 1].title}
+          >
+            [{i}]
+          </a>
+        ) : (
+          <span key={i} className="ref missing-ref" title="This source is unavailable in the saved report">
+            [{i} unavailable]
+          </span>
+        )
       ))}
     </>
   );
 }
+const evidenceLabel = {
+  sourced_fact: 'Sourced fact',
+  assumption: 'Assumption · validate',
+  unknown: 'Unknown · evidence unavailable',
+};
+const categoryLabels: Record<ResearchFinding['category'], string> = {
+  company: 'Company overview',
+  competitor: 'Competitor analysis',
+  customer_pain_point: 'Customer pain point',
+  buying_trigger: 'Buying trigger',
+  objection: 'Customer objection',
+  customer_language: 'Customer language and needs',
+  marketing_strategy: 'Strategy insight',
+};
+const strategySections: [keyof MarketingStrategy, string][] = [
+  ['segment_priorities', 'Target audience and segment priorities'],
+  ['positioning', 'Positioning and differentiation'],
+  ['value_propositions', 'Core value propositions'],
+  ['messaging_themes', 'Messaging themes'],
+  ['pain_point_mapping', 'Pain-point-to-solution mapping'],
+  ['competitive_positioning', 'Competitive positioning'],
+  ['content_pillars', 'Content pillars'],
+  ['campaign_angles', 'Recommended campaign angles'],
+  ['calls_to_action', 'Suggested calls to action'],
+  ['priorities', 'Marketing priorities and rationale'],
+];
+function EvidenceTag({ status }: { status: ResearchFinding['evidence_status'] }) {
+  return <span className={'tag evidence-' + status}>{evidenceLabel[status]}</span>;
+}
+function Findings({ r, findings }: { r: Campaign; findings: { finding: ResearchFinding; index: number }[] }) {
+  const visible = findings.filter(({ finding }) => ['company', 'competitor'].includes(finding.category));
+  return (
+    <section className="section" aria-labelledby="company-research-heading">
+      <div className="row between section wrap">
+        <h2 id="company-research-heading">Company overview and competitor analysis</h2>
+        <small>Research contract v{r.report.schema_version ?? 'legacy'} · Up to 3 competitors</small>
+      </div>
+      {!visible.length ? (
+        <p className="card empty">No company or competitor research is available in this report.</p>
+      ) : (
+        <div className="card issues">
+          {visible.map(({ finding, index }) => (
+            <FindingCard key={index} r={r} finding={finding} findingIndex={index + 1} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+function FindingCard({ r, finding, findingIndex }: { r: Campaign; finding: ResearchFinding; findingIndex: number }) {
+  return (
+    <div className="source" id={'finding-' + findingIndex}>
+      <div className="row between wrap">
+        <b>{finding.subject}</b>
+        <div className="row wrap">
+          <span className="tag neutral">{categoryLabels[finding.category]}</span>
+          <EvidenceTag status={finding.evidence_status} />
+          {finding.confidence && <span className="tag neutral">{finding.confidence} confidence</span>}
+        </div>
+      </div>
+      <p>{finding.statement} <Links r={r} refs={finding.sources || []} /></p>
+    </div>
+  );
+}
+function CustomerInsights({ r, findings }: { r: Campaign; findings: ResearchFinding[] }) {
+  const insights = findings.map((finding, index) => ({ finding, index }))
+    .filter(({ finding }) => [
+      'customer_pain_point',
+      'buying_trigger',
+      'objection',
+      'customer_language',
+    ].includes(finding.category));
+  const groups = [
+    ['customer_pain_point', 'Pain points'],
+    ['buying_trigger', 'Buying triggers and motivations'],
+    ['objection', 'Objections and barriers'],
+    ['customer_language', 'Customer language and needs'],
+  ] as const;
+  return (
+    <section className="section" aria-labelledby="customer-insights-heading">
+      <h2 id="customer-insights-heading">Customer insights</h2>
+      <p>Evidence is directional, not statistically representative. Assumptions are hypotheses, not verified customer research.</p>
+      {!insights.length ? (
+        <p className="card empty">No customer research is available. Legacy reports may not include customer insights.</p>
+      ) : (
+        groups.map(([category, title]) => {
+          const items = insights.filter(({ finding }) => finding.category === category);
+          return (
+            <div className="insight-group" key={category}>
+              <h3>{title}</h3>
+              {!items.length ? <p className="muted">No evidence available in this category.</p> : (
+                <div className="card issues">
+                  {items.map(({ finding, index }) => <FindingCard key={index} r={r} finding={finding} findingIndex={index + 1} />)}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+    </section>
+  );
+}
+function Strategy({ r, strategy, findings }: { r: Campaign; strategy?: MarketingStrategy; findings: ResearchFinding[] }) {
+  const insights = findings.map((finding, index) => ({ finding, index }))
+    .filter(({ finding }) => finding.category === 'marketing_strategy');
+  return (
+    <section className="section" aria-labelledby="marketing-strategy-heading">
+      <h2 id="marketing-strategy-heading">Marketing strategy and recommendations</h2>
+      <p>Recommendations are proposals. Review their rationale and linked findings before acting.</p>
+      {insights.length > 0 && (
+        <div className="insight-group">
+          <h3>Strategy insights</h3>
+          <div className="card issues">
+            {insights.map(({ finding, index }) => (
+              <FindingCard key={index} r={r} finding={finding} findingIndex={index + 1} />
+            ))}
+          </div>
+        </div>
+      )}
+      {!strategy ? (
+        <p className="card empty">No strategy synthesis is available in this legacy report.</p>
+      ) : (
+        <div className="strategy-grid">
+          {strategySections.map(([key, title]) => {
+            const recommendations = strategy[key] || [];
+            return (
+              <section className="card strategy-card" key={key}>
+                <h3>{title}</h3>
+                {!recommendations.length ? <p className="muted">No recommendation available.</p> : recommendations.map((recommendation, i) => (
+                  <article className="strategy-recommendation" key={i}>
+                    <div className="row between wrap">
+                      <EvidenceTag status={recommendation.evidence_status || 'assumption'} />
+                      {(recommendation.finding_refs || []).map((reference) => {
+                        const finding = findings[reference - 1];
+                        return finding ? (
+                          <a className="ref" key={reference} href={'#finding-' + reference} title={'Finding: ' + finding.subject}>
+                            Finding [{reference}]
+                          </a>
+                        ) : <span className="ref missing-ref" key={reference}>Finding [{reference} unavailable]</span>;
+                      })}
+                    </div>
+                    <p>{recommendation.statement}</p>
+                    <small><b>Rationale:</b> {recommendation.rationale}</small>
+                  </article>
+                ))}
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+function QualityWarnings({ warnings }: { warnings: { code: string; detail: string }[] }) {
+  if (!warnings.length) return null;
+  return (
+    <section className="quality-warning" aria-labelledby="quality-review-heading">
+      <h2 id="quality-review-heading">Research quality checks · human review required</h2>
+      <p>Automated checks detect structural and lexical issues only. They cannot establish that a cited source semantically proves a claim or that research is representative.</p>
+      <ul>{warnings.map((warning, i) => <li key={i}><b>{warning.code.replaceAll('_', ' ')}:</b> {warning.detail}</li>)}</ul>
+    </section>
+  );
+}
 function Overview({ r }: { r: Campaign }) {
   const data = r.report;
+  const findings = data.research_findings || [];
   return (
     <section>
       <div className="snapshot">
@@ -77,30 +261,10 @@ function Overview({ r }: { r: Campaign }) {
         </div>
         <Art />
       </div>
-      {!!data.research_findings?.length && (
-        <section className="section">
-          <div className="row between section wrap">
-            <h2>Company and competitor research</h2>
-            <small>Research contract v{data.schema_version ?? 'legacy'} · Up to 3 competitors</small>
-          </div>
-          <div className="card issues">
-            {data.research_findings.map((finding, i) => (
-              <div className="source" key={i}>
-                <div className="row between wrap">
-                  <b>{finding.subject}</b>
-                  <span className="tag neutral">
-                    {finding.category} · {finding.evidence_status.replace('_', ' ')}
-                    {finding.confidence ? ` · ${finding.confidence} confidence` : ''}
-                  </span>
-                </div>
-                <p>
-                  {finding.statement} <Links r={r} refs={finding.sources} />
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <Findings r={r} findings={findings.map((finding, index) => ({ finding, index }))} />
+      <CustomerInsights r={r} findings={findings} />
+      <Strategy r={r} strategy={data.marketing_strategy} findings={findings} />
+      <QualityWarnings warnings={data.quality_warnings || []} />
       <div className="row between section wrap">
         <h2>
           Growth pain points <span className="number">{data.issues.length}</span>
@@ -136,20 +300,16 @@ function Overview({ r }: { r: Campaign }) {
           </details>
         ))}
       </div>
-      {r.sources.length > 0 && (
-        <>
-          <h2 className="section">Research sources</h2>
-          <div className="card">
-            {r.sources.map((s, i) => (
-              <div key={i} className="source">
-                <a href={s.url} target="_blank" rel="noreferrer">
-                  [{i + 1}] {s.title} ↗
-                </a>
-                <p>{s.excerpt}</p>
-              </div>
-            ))}
-          </div>
-        </>
+      <h2 className="section">Sources and evidence</h2>
+      {!r.sources.length ? <p className="card empty">No external sources were used. This report is based on the brief and proposals only.</p> : (
+        <div className="card">
+          {r.sources.map((s, i) => (
+            <div key={i} className="source">
+              <a href={s.url} target="_blank" rel="noreferrer">[{i + 1}] {s.title} ↗</a>
+              <p>{s.excerpt || 'No supporting excerpt was retained.'}</p>
+            </div>
+          ))}
+        </div>
       )}
       <h2 className="section">Campaign settings</h2>
       <div className="card facts">

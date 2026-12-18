@@ -234,6 +234,7 @@ def research(brief, progress, client):
             report = Report.model_validate(data)
             report.check_channels(brief)
             validate_evidence(report, sources)
+            report.check_strategy_completeness()
             progress(5)
             return report, sources
         except InvalidResponseError as exc:

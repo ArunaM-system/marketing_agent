@@ -98,6 +98,7 @@ def change(key, version=None):
 
 def finish(key, brief, report, sources):
     report.check_channels(brief)
+    report.quality_warnings = report.quality_report(sources, brief)
     with change(key) as (_, run):
         run.update(
             status="ready",

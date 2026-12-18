@@ -72,6 +72,50 @@ def test_sample_and_persistence(client):
         assert other.get("/api/runs/" + r["id"]).json() == r
 
 
+
+def test_sample_report_has_populated_assumption_labeled_stage2_content(client):
+    run = client.get("/api/workspace").json()["runs"][0]
+    assert run["mode"] == "sample"
+    full_run = client.get(f"/api/runs/{run['id']}").json()
+    report = full_run["report"]
+
+    findings = report["research_findings"]
+    categories = {finding["category"] for finding in findings}
+    assert {"company", "competitor", "customer_pain_point", "buying_trigger",
+            "objection", "customer_language", "marketing_strategy"} <= categories
+    assert sum(finding["category"] == "competitor" for finding in findings) >= 2
+    assert all(finding["evidence_status"] == "assumption" for finding in findings)
+    assert all(finding["sources"] == [] for finding in findings)
+    assert all("illustrative" in finding["statement"].lower()
+               or "unresearched" in finding["statement"].lower()
+               for finding in findings)
+
+    customer_language = next(f for f in findings if f["category"] == "customer_language")
+    assert "no customer quotation" in customer_language["statement"].lower()
+    strategy = report["marketing_strategy"]
+    assert strategy and all(strategy.values())
+    assert all(
+        item["evidence_status"] == "assumption"
+        and item["rationale"]
+        and item["finding_refs"]
+        and all(1 <= ref <= len(findings) for ref in item["finding_refs"])
+        for recommendations in strategy.values()
+        for item in recommendations
+    )
+    warning_codes = {warning["code"] for warning in report["quality_warnings"]}
+    assert not warning_codes & {
+        "missing_company_research", "missing_competitor_research",
+        "missing_customer_insights", "missing_strategy_section",
+        "recommendation_without_findings", "invalid_recommendation_reference",
+    }
+    assert full_run["sources"] == []
+    serialized = json.dumps(report).lower()
+    assert "http://" not in serialized and "https://" not in serialized
+    assert "[1]" not in serialized and "citation" not in serialized
+    assert all(contact["name"] == "Not found yet" and contact["confidence"] == "To verify"
+               for contact in report["contacts"])
+
+
 def test_channels_and_policy(client):
     r = create(client, channels=CHANNELS)
     assert create(client, channels=["Email", "Email"])["brief"]["channels"] == ["Email"]
@@ -79,7 +123,10 @@ def test_channels_and_policy(client):
     assert not r["sources"]
     assert all(c["confidence"] == "To verify" for c in r["report"]["contacts"])
     assert r["report"]["schema_version"] == 2
-    assert r["report"]["research_findings"] == []
+    assert all(
+        finding["evidence_status"] == "assumption"
+        for finding in r["report"]["research_findings"]
+    )
     assert list(create(client, channels=["SEO"])["reviews"]) == ["plan", "SEO"]
     for change in [
         {"website": "localhost"},
@@ -105,7 +152,10 @@ def test_brief_only_research_contract_needs_no_claude_key(client, monkeypatch):
     assert run["mode"] == "local"
     assert run["status"] == "ready"
     assert run["report"]["schema_version"] == 2
-    assert run["report"]["research_findings"] == []
+    assert all(
+        finding["evidence_status"] == "assumption"
+        for finding in run["report"]["research_findings"]
+    )
     assert run["sources"] == []
 
 
@@ -129,12 +179,16 @@ def test_research_findings_require_versioned_schema_and_valid_evidence():
     finding = {
         "category": "company",
         "subject": "Example Tools",
-        "statement": "Offers cutting tools.",
+        "statement": "Example Tools offers industrial cutting tools for manufacturing.",
         "evidence_status": "sourced_fact",
         "sources": [1],
         "confidence": "High",
     }
     report["research_findings"] = [finding]
+    report["marketing_strategy"] = {
+        section: [dict(statement="Proposal", rationale="Test rationale", finding_refs=[1])]
+        for section in report["marketing_strategy"]
+    }
     validated = claude.Report.model_validate(report)
     source = Source(
         title="Products",
@@ -202,6 +256,158 @@ def test_research_finding_labels_and_prompt_asset():
     )
     assert sourced_unknown.sources == [1]
     assert "at most three direct competitors" in claude.RESEARCH_GUIDANCE
+
+
+def test_customer_insights_and_strategy_are_in_brief_only_report(client):
+    run = create(client)
+    report = run["report"]
+    assert report["schema_version"] == 2
+    assert {f["category"] for f in report["research_findings"]} >= {
+        "customer_pain_point", "buying_trigger", "objection", "customer_language", "marketing_strategy"
+    }
+    assert all(f["evidence_status"] == "assumption" and not f["sources"] for f in report["research_findings"])
+    assert all("quotation" in f["statement"].lower() or "quote" in f["statement"].lower()
+               for f in report["research_findings"] if f["category"] == "customer_language")
+    strategy = report["marketing_strategy"]
+    assert all(strategy.values())
+    assert all(
+        recommendation["evidence_status"] == "assumption"
+        and recommendation["rationale"]
+        and recommendation["finding_refs"]
+        for recommendations in strategy.values()
+        for recommendation in recommendations
+    )
+
+
+def test_strategy_and_customer_evidence_references_are_validated():
+    report_data = local_plan(Brief(**BRIEF)).model_dump()
+    report = claude.Report.model_validate(report_data)
+    report.check_report_quality([])
+
+    bad_strategy = deepcopy(report_data)
+    bad_strategy["marketing_strategy"]["positioning"][0]["finding_refs"] = [999]
+    with pytest.raises(ValueError, match="unavailable research finding"):
+        claude.Report.model_validate(bad_strategy).check_report_quality([])
+
+    incomplete = deepcopy(report_data)
+    incomplete["marketing_strategy"]["content_pillars"] = []
+    with pytest.raises(ValueError, match="incomplete.*content_pillars"):
+        claude.Report.model_validate(incomplete).check_strategy_completeness()
+
+
+def test_customer_sourced_findings_require_real_campaign_source_excerpt():
+    data = local_plan(Brief(**BRIEF)).model_dump()
+    data["research_findings"] = [{
+        "category": "customer_pain_point",
+        "subject": "Industrial tool buyers",
+        "statement": "Buyers compare industrial cutting tools for precision and durability.",
+        "evidence_status": "sourced_fact",
+        "sources": [1],
+        "confidence": "Medium",
+    }]
+    data["marketing_strategy"] = {
+        section: [dict(statement="Proposal", rationale="Test rationale", finding_refs=[1])]
+        for section in data["marketing_strategy"]
+    }
+    report = claude.Report.model_validate(data)
+    source = Source(
+        title="Buyer guide", url="https://example.org/guide",
+        excerpt="Industrial cutting tools help buyers compare precision and durability for each application.",
+    )
+    report.check_report_quality([source])
+    with pytest.raises(ValueError, match="too short"):
+        report.check_research_evidence([source.model_copy(update={"excerpt": "Tools."})])
+    with pytest.raises(ValueError, match="unavailable source"):
+        report.check_research_evidence([])
+
+
+def test_quality_report_flags_missing_research_relevance_and_unlinked_strategy():
+    report = claude.Report.model_validate(local_plan(Brief(**BRIEF)).model_dump())
+    report.research_findings = []
+    report.marketing_strategy.positioning[0].finding_refs = []
+    warnings = report.quality_report([], Brief(**BRIEF))
+    codes = {warning["code"] for warning in warnings}
+    assert {"missing_company_research", "missing_competitor_research", "missing_customer_insights", "recommendation_without_findings"} <= codes
+
+    report.research_findings = [
+        ResearchFinding(category="company", subject="Unrelated Moon Resort", statement="A distant resort.", evidence_status="unknown"),
+        ResearchFinding(category="company", subject="Unrelated Moon Resort", statement="A distant resort.", evidence_status="unknown"),
+    ]
+    codes = {warning["code"] for warning in report.quality_report([], Brief(**BRIEF))}
+    assert "review_finding_relevance" in codes and "duplicate_findings" in codes
+
+
+def test_every_finding_source_reference_is_checked_and_quality_checks_flag_weak_evidence():
+    data = local_plan(Brief(**BRIEF)).model_dump()
+    data["research_findings"][0]["sources"] = [2]
+    report = claude.Report.model_validate(data)
+    with pytest.raises(ValueError, match="unavailable source"):
+        report.check_research_evidence([])
+
+    data["research_findings"][0]["sources"] = [1]
+    data["research_findings"][0]["evidence_status"] = "sourced_fact"
+    data["research_findings"][0]["statement"] = "Some claim unrelated to a valid text passage."
+    report = claude.Report.model_validate(data)
+    source = Source(title="Public page", url="https://example.org/about", excerpt="A sufficiently long excerpt with unrelated public details.")
+    codes = {warning["code"] for warning in report.quality_report([source], Brief(**BRIEF))}
+    assert "lexical_support_check_failed" in codes
+
+    data["research_findings"][0]["statement"] = "Example Tools offers cutting tools in Chennai market."
+    report = claude.Report.model_validate(data)
+    short_source = source.model_copy(update={"excerpt": "Tools."})
+    codes = {warning["code"] for warning in report.quality_report([short_source], Brief(**BRIEF))}
+    assert "weak_source_excerpt" in codes
+
+
+def test_quality_report_detects_possible_contradictions_without_claiming_proof():
+    data = local_plan(Brief(**BRIEF)).model_dump()
+    data["research_findings"] = [
+        {"category": "company", "subject": "Example Tools", "statement": "Example Tools serves Chennai customers.", "evidence_status": "assumption"},
+        {"category": "company", "subject": "Example Tools", "statement": "Example Tools does not serve Chennai customers.", "evidence_status": "sourced_fact", "sources": [1]},
+    ]
+    report = claude.Report.model_validate(data)
+    warnings = report.quality_report([
+        Source(title="About", url="https://example.org/about", excerpt="Example Tools information unavailable in this test excerpt.")
+    ], Brief(**BRIEF))
+    assert "possible_contradiction" in {warning["code"] for warning in warnings}
+
+
+def test_report_finding_limit_prevents_excessive_ai_output():
+    report = local_plan(Brief(**BRIEF)).model_dump()
+    report["research_findings"] = [
+        {"category": "customer_pain_point", "subject": f"Audience {i}", "statement": "Directional hypothesis.", "evidence_status": "assumption"}
+        for i in range(37)
+    ]
+    with pytest.raises(Exception):
+        claude.Report.model_validate(report)
+
+
+def test_legacy_report_defaults_new_customer_strategy_sections():
+    legacy = local_plan(Brief(**BRIEF)).model_dump()
+    legacy.pop("marketing_strategy")
+    legacy.pop("research_findings")
+    report = claude.Report.model_validate(legacy)
+    assert report.research_findings == []
+    assert not any(report.marketing_strategy.model_dump().values())
+
+
+def test_research_retries_incomplete_strategy_output(monkeypatch):
+    monkeypatch.setattr(claude, "discover", lambda *_: ([{"text": "Research", "sources": [1]}], [
+        claude.Source(title="Company", url="https://example.org/team", excerpt="Example team is a company.")
+    ]))
+    valid = local_plan(Brief(**BRIEF)).model_dump()
+    invalid = deepcopy(valid)
+    invalid["marketing_strategy"]["priorities"] = []
+    responses = iter([invalid, valid])
+    monkeypatch.setattr(
+        claude,
+        "message",
+        lambda *args, **kwargs: {
+            "content": [{"type": "tool_use", "name": "campaign_report", "input": next(responses)}]
+        },
+    )
+    report, _ = claude.research(Brief(**BRIEF), lambda _: None, None)
+    assert report.marketing_strategy.priorities
 
 
 def test_reviews_edits_stale_updates(client):

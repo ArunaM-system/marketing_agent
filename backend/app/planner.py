@@ -1,6 +1,6 @@
 """The reference campaign and a deterministic, brief-only planning option."""
 
-from .models import Brief, Report
+from .models import Brief, MarketingStrategy, Report, StrategyRecommendation
 
 SAMPLE = Brief(
     company="Kovai Flowtech Pumps",
@@ -13,12 +13,14 @@ SAMPLE = Brief(
 )
 
 
-def assemble(summary, audience, issues, contacts, weeks, metrics, budget, drafts, keywords):
+def assemble(summary, audience, issues, contacts, weeks, metrics, budget, drafts, keywords,
+             research_findings=None, marketing_strategy=None):
     return Report(
         schema_version=2,
         summary=summary,
         audience=audience,
-        research_findings=[],
+        research_findings=research_findings or [],
+        marketing_strategy=marketing_strategy or MarketingStrategy(),
         budget=budget,
         keywords=keywords,
         issues=[dict(title=t, impact=i, evidence=e, action=a, sources=[]) for t, i, e, a in issues],
@@ -33,8 +35,35 @@ def assemble(summary, audience, issues, contacts, weeks, metrics, budget, drafts
 
 
 def example():
-    return assemble(
-        "A mid-sized manufacturer of submersible, openwell and domestic monoblock pumps, selling mainly through dealers in western Tamil Nadu.",
+    # This fictional example is instructional, not a result of company, competitor, or customer research.
+    research_findings = [
+        {"category": "company", "subject": "Kovai Flowtech Pumps (fictional sample)", "statement": "Assumption for this illustrative sample, not researched: the fictional company offers submersible, openwell and domestic monoblock pumps in Tamil Nadu.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "competitor", "subject": "Kovai Flowtech national pump-brand alternatives", "statement": "Unresearched assumption: larger pump brands may be considered for product choice or brand familiarity; no brand or competitor has been identified or verified.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "competitor", "subject": "Kovai Flowtech regional pump-supplier alternatives", "statement": "Unresearched assumption: regional suppliers may compete through dealer relationships or local service access; no supplier has been identified or verified.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "customer_pain_point", "subject": "Kovai Flowtech pump buyers in Tamil Nadu", "statement": "Illustrative assumption, not customer research: farmers and household buyers may find pump sizing, installation fit, operating costs and local service difficult to compare.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "buying_trigger", "subject": "Kovai Flowtech pump buyers in Tamil Nadu", "statement": "Illustrative assumption, not researched: an irrigation need, equipment replacement or changed water requirements may prompt pump evaluation; timing and motivations are unverified.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "objection", "subject": "Kovai Flowtech pump buyers in Tamil Nadu", "statement": "Illustrative assumption, not customer research: buyers may seek clarity about total cost, installation suitability and available service before choosing a pump.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "customer_language", "subject": "Kovai Flowtech pump buyers in Tamil Nadu", "statement": "Illustrative messaging hypothesis, not collected customer language: explain sizing, operating-cost factors, installation needs and service availability plainly. No customer quotation or interview is represented.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+        {"category": "marketing_strategy", "subject": "Kovai Flowtech Pumps (fictional sample)", "statement": "Illustrative strategy assumption, not researched: test educational pump-selection content and a dealer enquiry journey before broader promotion.", "evidence_status": "assumption", "sources": [], "confidence": "Low"},
+    ]
+    sections = {
+        "segment_priorities": ("Test Tamil Nadu dealers and pump buyers as initial audiences, not validated priority segments.", "The fictional brief names these audiences and market; validate demand and fit before scaling.", [1, 4, 5]),
+        "positioning": ("Explore positioning around practical pump-selection guidance and finding a local dealer.", "A service-oriented hypothesis; verify the company offer and dealer coverage before making claims.", [1, 2, 3, 4]),
+        "value_propositions": ("Explain product-fit questions buyers can discuss with a dealer before enquiring.", "Addresses possible evaluation uncertainty without promising unverified performance or service.", [4, 6]),
+        "messaging_themes": ("Test clear content about pump sizing, installation, operating costs and service questions.", "These are message hypotheses, not observed customer language or verified differentiators.", [4, 6, 7]),
+        "pain_point_mapping": ("If buyers struggle to compare options, offer a neutral checklist for a dealer conversation.", "A practical response to unverified comparison and fit concerns, to be tested.", [4, 6]),
+        "competitive_positioning": ("Compare named alternatives only after researching them and checking claims against sources.", "The sample uses competitor archetypes only; it identifies no real competitor.", [2, 3]),
+        "content_pillars": ("Test educational themes on pump selection, dealer conversations and service questions.", "Validate these illustrative buyer hypotheses with actual customers.", [4, 6, 7]),
+        "campaign_angles": ("Pilot a pump-selection guide and measure qualified dealer enquiries before expanding.", "A test proposal based on a possible trigger, not evidence of seasonal demand.", [5, 8]),
+        "calls_to_action": ("Invite buyers to ask a local dealer about suitability or request dealer-program details.", "Confirm availability and terms before publishing this informational next step.", [4, 6, 8]),
+        "priorities": ("Verify product, service and dealer details; then test one educational message and review enquiry quality.", "Validate the sample assumptions before relying on budget or performance claims.", [1, 4, 6, 8]),
+    }
+    marketing_strategy = MarketingStrategy(**{
+        key: [StrategyRecommendation(statement=statement, rationale=rationale, finding_refs=refs)]
+        for key, (statement, rationale, refs) in sections.items()
+    })
+    report = assemble(
+        "Illustrative, non-researched sample (assumptions only). A fictional pump manufacturer selling mainly through dealers in western Tamil Nadu.",
         "Dealers and hardware retailers, farmers with 3–10 acres, and plumbing contractors.",
         [
             (
@@ -71,14 +100,14 @@ def example():
         [
             (
                 "Managing Director",
-                "R. Senthil Kumar",
+                "Not found yet",
                 "Owns growth targets and budget.",
                 "Company website and LinkedIn",
-                "Verified public",
+                "To verify",
             ),
             (
                 "Head of Sales & Dealer Network",
-                "K. Priya",
+                "Not found yet",
                 "Leads dealer acquisition across districts.",
                 "LinkedIn profile",
                 "Likely",
@@ -95,7 +124,7 @@ def example():
                 "Company desk",
                 "Routes enquiries to the correct team.",
                 "Contact page and Google Business Profile",
-                "Verified public",
+                "To verify",
             ),
         ],
         [
@@ -135,17 +164,17 @@ def example():
             (
                 "LinkedIn",
                 "LinkedIn post",
-                "Hardware and electrical retailers in Erode, Tiruppur and Salem, are your customers asking for pumps that cut power bills before summer?\n\nKovai Flowtech is adding dealers in 2026. You get factory pricing, 48-hour replacement support and local marketing material in Tamil.\n\nComment ‘DEALER’ or message us for the dealer kit.",
+                "Illustrative sample for retailers: consider whether local customers need help comparing pump options.\n\nKovai Flowtech is fictional. Verify company, dealer, product, price, service and programme details before publishing or making an offer.\n\nInvite interested retailers to request confirmed programme information.",
             ),
             (
                 "Email",
                 "Outreach email",
-                "Subject: Dealer partnership for your store in {{town}}\n\nHello {{first_name}},\n\nFarmers around {{town}} are replacing old pumps ahead of summer. Many ask retailers for energy-efficient options.\n\nKovai Flowtech is appointing dealers in your district. Dealers get factory pricing, 48-hour replacement support and promotional material in Tamil.\n\nCould we set up a 15-minute call this week to discuss the terms?\n\nRegards,\n{{sender_name}}",
+                "Subject: A possible pump supplier discussion in {{town}}\n\nHello {{first_name}},\n\nIf customers in {{town}} are considering pump options, a comparison guide may help them prepare questions.\n\nKovai Flowtech is a fictional sample. Confirm dealer availability, product details, pricing and service terms before making an offer.\n\nWould you be open to discussing whether a dealer partnership could fit your store?\n\nRegards,\n{{sender_name}}",
             ),
             (
                 "Google Search",
                 "Search ad",
-                "Openwell & Submersible Pumps | Save on Power Bills\nBuilt in Coimbatore. 48-hour service across Tamil Nadu. Find your nearest dealer today.",
+                "Openwell & Submersible Pumps | Compare Your Options\nIllustrative sample only. Ask a local dealer about product fit, availability and service terms.",
             ),
             (
                 "WhatsApp",
@@ -155,7 +184,7 @@ def example():
             (
                 "SEO",
                 "Local landing page",
-                "Submersible pump dealers in Erode\n\nChoosing a pump for your farm? Bring your bore depth, pipe length and irrigation needs to your nearest Kovai Flowtech dealer. Ask for a comparison of motor sizes and running costs.",
+                "Submersible pump selection | Illustrative sample\n\nChoosing a pump? Discuss bore depth, pipe length, irrigation needs, motor options and running costs with a dealer. Verify local dealer availability and all product details before publishing.",
             ),
         ],
         [
@@ -165,7 +194,22 @@ def example():
             "pump dealership Tamil Nadu",
             "monoblock pump for home",
         ],
+        research_findings=research_findings,
+        marketing_strategy=marketing_strategy,
     )
+    for issue in report.issues:
+        issue.evidence = "Illustrative assumption, not researched: " + issue.evidence
+    for contact in report.contacts:
+        contact.name = "Not found yet"
+        contact.confidence = "To verify"
+    for metric in report.metrics:
+        if metric.baseline != "Not tracked":
+            metric.baseline = "Illustrative assumption: " + metric.baseline
+        metric.target = "Illustrative target: " + metric.target
+    report.budget = "Illustrative proposal, not researched: " + report.budget
+    for draft in report.drafts:
+        draft.body = "Illustrative sample (assumptions to verify before use).\n\n" + draft.body
+    return report
 
 
 def local_plan(b: Brief):
@@ -230,6 +274,42 @@ def local_plan(b: Brief):
     }
     channels = ", ".join(b.channels)
     path = "dealer application" if partner else "enquiry form"
+    research_findings = [
+        {
+            "category": category,
+            "subject": subject,
+            "statement": statement,
+            "evidence_status": "assumption",
+            "sources": [],
+            "confidence": "Low",
+        }
+        for category, subject, statement in [
+            ("customer_pain_point", audience, f"Potential customers in {place} may need clearer guidance when comparing {topic}; this is an unverified hypothesis from the brief."),
+            ("buying_trigger", audience, f"A current need related to {topic} may prompt evaluation in {place}; timing and motivations are not verified."),
+            ("objection", audience, f"Prospective buyers may ask about price, fit and support for {topic}; these objections have not been researched."),
+        ("customer_language", audience, f"Use plain language about {topic}, cost and support as a message hypothesis; no customer quotes were collected."),
+            ("marketing_strategy", b.company, f"Prioritize a small, measurable {path} test for {topic} in {place}; this proposal is based only on the supplied brief."),
+        ]
+    ]
+    def rec(statement, rationale, refs):
+        return StrategyRecommendation(
+            statement=statement,
+            rationale=rationale,
+            finding_refs=refs,
+        )
+
+    marketing_strategy = MarketingStrategy(
+        segment_priorities=[rec(f"Test {audience} in {place} first.", "The supplied brief identifies this market and campaign objective; validate demand before scaling.", [1, 2])],
+        positioning=[rec(f"Position {b.company} around clear guidance on {topic}.", "The brief identifies the offer but provides no verified differentiators; substantiate before making comparative claims.", [1, 5])],
+        value_propositions=[rec(f"Explain how {b.company} helps buyers assess {topic} and the next step.", "A service-oriented proposition avoids unsupported performance promises.", [1, 3])],
+        messaging_themes=[rec(f"Cover fit, price considerations and available support for {topic}.", "These are hypotheses to validate with customer interviews, not observed customer language.", [3, 4])],
+        pain_point_mapping=[rec(f"If buyers need help comparing {topic}, provide a concise comparison guide and a route to ask questions.", "Maps the unverified comparison need to a low-risk educational response.", [1])],
+        competitive_positioning=[rec(f"Compare {b.company} with named alternatives only after collecting verifiable competitor evidence.", "No competitor research is available in brief-only mode.", [5])],
+        content_pillars=[rec(f"Create educational content about {topic}, evaluation questions and support options.", "The themes follow the brief and inferred needs; test relevance with the intended audience.", [1, 3])],
+        campaign_angles=[rec(f"Test a practical 'how to evaluate {topic}' campaign angle in {place}.", "A test proposal grounded in the supplied product and market, not proven demand.", [1, 2])],
+        calls_to_action=[rec(f"Invite interested buyers to request a short consultation about {topic}.", "A low-commitment CTA fits the objective; validate conversion with a pilot.", [2, 5])],
+        priorities=[rec(f"First validate the audience and objections, then pilot one message in {place}.", "Brief-only mode has no independent customer, conversion or competitor evidence.", [1, 2, 3])],
+    )
     return assemble(
         f"{b.company} serves {b.market} in {b.industry}. Campaign focus — {objective}"[:2000],
         f"{audience} in {b.market} interested in {topic}. Validate this audience in week one.",
@@ -308,4 +388,6 @@ def local_plan(b: Brief):
             f"{topic} near me",
             f"{topic} support",
         ],
+        research_findings=research_findings,
+        marketing_strategy=marketing_strategy,
     )

@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { strict as assert } from 'node:assert';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,8 +56,11 @@ try {
   };
   await page.goto(url);
   await has('Sample run');
+  await has('Customer insights');
+  await has('Marketing strategy and recommendations');
+  await has('Sources and evidence');
   await click('Decision-makers');
-  await has('K. Priya');
+  await has('Not found yet');
   await page.setViewportSize({ width: 390, height: 844 });
   for (const tab of ['Overview', 'Decision-makers', '30-day plan', 'Drafts']) {
     await click(tab);
@@ -79,6 +82,7 @@ try {
   for (const c of ['LinkedIn', 'Google Search', 'SEO', 'WhatsApp', 'Email']) await click(c);
   await click('Run agent');
   await has('Brief only');
+  await has('Assumption · validate');
   await click('30-day plan');
   await approve('Review plan');
   await click('Drafts 1');
@@ -126,6 +130,53 @@ try {
   await click('Export report');
   const [file] = await Promise.all([page.waitForEvent('download'), click('Download report JSON')]);
   assert(file.suggestedFilename().endsWith('.json'));
+  const json = JSON.parse(await readFile(await file.path(), 'utf8'));
+  assert.equal(json.report.schema_version, 2);
+  assert.ok(json.report.research_findings.some((finding) => finding.category === 'customer_pain_point'));
+  assert.ok(json.report.marketing_strategy.segment_priorities.length);
+  assert.ok(json.report.quality_warnings);
+  await click('Export report');
+  await page.evaluate(() => { window.__printCalled = false; window.print = () => { window.__printCalled = true; }; });
+  await click('Print or save as PDF');
+  await page.waitForFunction(() => window.__printCalled === true);
+  await page.emulateMedia({ media: 'print' });
+  assert(await page.getByText('Customer insights', { exact: true }).isVisible());
+  const pdf = await page.pdf({ format: 'A4', printBackground: true });
+  assert(pdf.subarray(0, 5).toString() === '%PDF-', 'Print view did not produce a PDF document');
+  await page.route('**/api/runs/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const run = await response.json();
+    run.report.research_findings.push({
+      category: 'company', subject: 'Example source test',
+      statement: 'Example company provides industrial design services in Salem.',
+      evidence_status: 'sourced_fact', sources: [1], confidence: 'Medium',
+    });
+    run.sources = [{
+      title: 'Company services', url: 'https://example.org/services',
+      excerpt: 'Example company provides industrial design services in Salem for regional businesses.',
+    }];
+    await route.fulfill({ response, json: run });
+  });
+  await page.reload();
+  await page.getByRole('link', { name: '[1]', exact: true }).first().waitFor();
+  assert.equal(await page.getByRole('link', { name: '[1]', exact: true }).first().getAttribute('href'), 'https://example.org/services');
+  await has('Sourced fact');
+  await has('Example company provides industrial design services in Salem for regional businesses.');
+  await page.unroute('**/api/runs/*');
+  await page.route('**/api/runs/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const run = await response.json();
+    delete run.report.schema_version;
+    delete run.report.research_findings;
+    delete run.report.marketing_strategy;
+    delete run.report.quality_warnings;
+    await route.fulfill({ response, json: run });
+  });
+  await page.reload();
+  await page.getByText('No customer research is available. Legacy reports may not include customer insights.', { exact: true }).waitFor();
+  await page.getByText('No strategy synthesis is available in this legacy report.', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
     'Passed: phone layout, sample, local campaign, edit reset, approvals, recipient, handoff, opt-out, persistence and export',

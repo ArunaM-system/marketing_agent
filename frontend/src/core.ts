@@ -24,18 +24,48 @@ export type Summary = {
   brief: Brief;
   reviews: Record<string, Review>;
 };
+export type EvidenceStatus = 'sourced_fact' | 'assumption' | 'unknown';
+export type ResearchCategory =
+  | 'company'
+  | 'competitor'
+  | 'customer_pain_point'
+  | 'buying_trigger'
+  | 'objection'
+  | 'customer_language'
+  | 'marketing_strategy';
+export type ResearchFinding = {
+  category: ResearchCategory;
+  subject: string;
+  statement: string;
+  evidence_status: EvidenceStatus;
+  sources: number[];
+  confidence?: 'High' | 'Medium' | 'Low' | null;
+};
+export type StrategyRecommendation = {
+  statement: string;
+  rationale: string;
+  evidence_status: 'assumption';
+  finding_refs: number[];
+};
+export type MarketingStrategy = {
+  segment_priorities: StrategyRecommendation[];
+  positioning: StrategyRecommendation[];
+  value_propositions: StrategyRecommendation[];
+  messaging_themes: StrategyRecommendation[];
+  pain_point_mapping: StrategyRecommendation[];
+  competitive_positioning: StrategyRecommendation[];
+  content_pillars: StrategyRecommendation[];
+  campaign_angles: StrategyRecommendation[];
+  calls_to_action: StrategyRecommendation[];
+  priorities: StrategyRecommendation[];
+};
 export type Report = {
   schema_version?: number;
   summary: string;
   audience: string;
-  research_findings?: {
-    category: 'company' | 'competitor';
-    subject: string;
-    statement: string;
-    evidence_status: 'sourced_fact' | 'assumption' | 'unknown';
-    sources: number[];
-    confidence?: 'High' | 'Medium' | 'Low' | null;
-  }[];
+  research_findings?: ResearchFinding[];
+  marketing_strategy?: MarketingStrategy;
+  quality_warnings?: { code: string; detail: string }[];
   budget: string;
   keywords: string[];
   issues: { title: string; impact: string; evidence: string; action: string; sources: number[] }[];

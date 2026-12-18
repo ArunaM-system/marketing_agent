@@ -645,6 +645,80 @@ details[open] > summary svg {
 .ref {
   margin-left: 5px;
 }
+.missing-ref {
+  color: #9a5712;
+  font-size: 12px;
+}
+.evidence-sourced_fact {
+  background: #e4f6f0;
+  color: #067252;
+}
+.evidence-assumption {
+  background: #fff3db;
+  color: #8b5709;
+}
+.evidence-unknown {
+  background: #ffedeb;
+  color: #a93129;
+}
+.insight-group {
+  margin-top: 17px;
+}
+.insight-group h3 {
+  margin: 0 0 9px;
+}
+.strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+.strategy-card {
+  padding: 18px;
+}
+.strategy-card h3 {
+  margin-bottom: 13px;
+}
+.strategy-recommendation + .strategy-recommendation {
+  border-top: 1px solid var(--line);
+  margin-top: 13px;
+  padding-top: 13px;
+}
+.strategy-recommendation > p {
+  margin-top: 9px;
+  color: #253753;
+}
+.strategy-recommendation > small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.55;
+}
+.quality-warning {
+  margin-top: 24px;
+  border: 1px solid #efd59e;
+  border-radius: 12px;
+  padding: 18px 21px;
+  background: #fffaf0;
+}
+.quality-warning h2 {
+  color: #76500e;
+  font-size: 17px;
+}
+.quality-warning p,
+.quality-warning li {
+  color: #6e5b37;
+  font-size: 13px;
+}
+.quality-warning p {
+  margin-top: 7px;
+}
+.quality-warning ul {
+  padding-left: 20px;
+  margin: 10px 0 0;
+}
+.quality-warning li + li {
+  margin-top: 6px;
+}
 .stack,
 .form {
   display: flex;
@@ -1143,6 +1217,7 @@ dialog .copybox {
   }
   .grid2,
   .facts,
+  .strategy-grid,
   .contact {
     grid-template-columns: 1fr;
     gap: 12px;
