@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
+import json
 import os
 from pathlib import Path
 import secrets
@@ -79,6 +80,10 @@ def new_sample():
 
 
 def run_live(key: str, brief: Brief):
+    with store.database() as db:
+        claimed = db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE campaign_id=? AND state IN ('pending','failed') AND attempts<2", (store.now(), key)).rowcount
+        if not claimed:
+            return
     def progress(step):
         with store.change(key) as (_, job):
             job["step"] = step
@@ -96,6 +101,11 @@ def run_live(key: str, brief: Brief):
         log.error("Campaign %s failed (%s)", key, type(exc).__name__)
         with store.change(key) as (_, job):
             job.update(status="failed", error=error)
+        with store.database() as db:
+            db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND state='running'", (error, store.now(), key))
+    else:
+        with store.database() as db:
+            db.execute("UPDATE jobs SET state='completed',error='',updated=? WHERE campaign_id=? AND state='running'", (store.now(), key))
 
 
 @app.post("/api/runs", status_code=201)
@@ -111,6 +121,28 @@ def new_run(data: RequestRun, tasks: BackgroundTasks):
         return job
     report = local_plan(brief)
     return store.finish(store.create(brief, data.mode)["id"], brief, report, [])
+
+
+@app.get("/api/jobs/{campaign_id}")
+def get_job(campaign_id: str):
+    return store.job_record(campaign_id)
+
+
+@app.post("/api/jobs/{campaign_id}/retry")
+def retry_job(campaign_id: str, tasks: BackgroundTasks):
+    with store.database() as db:
+        job = db.execute("SELECT state,attempts FROM jobs WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not job:
+            raise HTTPException(404, "Background job not found.")
+        if job[0] != "failed" or job[1] >= 2:
+            raise HTTPException(409, "Only a failed job with a remaining attempt can be retried.")
+        campaign = store.load(db, campaign_id)
+        from .models import Brief
+        brief = Brief.model_validate(campaign["brief"])
+        db.execute("UPDATE jobs SET state='pending',error='',updated=? WHERE campaign_id=? AND state='failed'", (store.now(), campaign_id))
+        db.execute("UPDATE campaigns SET data=? WHERE id=?", (json.dumps({**campaign, "status":"running", "error":""}), campaign_id))
+    tasks.add_task(run_live, campaign_id, brief)
+    return store.job_record(campaign_id)
 
 
 @app.patch("/api/runs/{key}/drafts/{channel}")

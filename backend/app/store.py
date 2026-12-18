@@ -41,6 +41,13 @@ def init():
             );
             CREATE INDEX IF NOT EXISTS leads_created_idx ON leads(created);
             CREATE INDEX IF NOT EXISTS leads_updated_idx ON leads(updated);
+            CREATE TABLE IF NOT EXISTS jobs(
+                id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+                created TEXT NOT NULL, updated TEXT NOT NULL,
+                FOREIGN KEY(campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs(state,updated);
         """)
         for (data,) in db.execute("SELECT data FROM campaigns").fetchall():
             run = json.loads(data)
@@ -49,6 +56,7 @@ def init():
                     status="failed", error="Run interrupted by server restart. Run the brief again."
                 )
                 save(db, run)
+                db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND state='running'", (run["error"], now(), run["id"]))
 
 
 def load(db, key):
@@ -83,6 +91,9 @@ def create(brief: Brief, mode):
     )
     with database() as db:
         save(db, run)
+        if mode == "live":
+            stamp = now()
+            db.execute("INSERT INTO jobs(id,campaign_id,state,attempts,error,created,updated) VALUES(?,?,'pending',0,'',?,?)", (run["id"], run["id"], stamp, stamp))
     return run
 
 
@@ -130,3 +141,11 @@ def summaries():
     for (data,) in rows:
         run = json.loads(data)
         yield {k: run[k] for k in ("id", "created", "status", "mode", "brief", "reviews")}
+
+
+def job_record(campaign_id):
+    with database() as db:
+        row = db.execute("SELECT id,campaign_id,state,attempts,error,created,updated FROM jobs WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Background job not found.")
+    return dict(zip(("id", "campaign_id", "state", "attempts", "error", "created", "updated"), row))

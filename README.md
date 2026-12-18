@@ -32,6 +32,16 @@ fabricated people, companies, email addresses, or phone numbers. Review referenc
 verify details before use. Lead records currently share the application's local SQLite workspace and
 are not isolated by user or tenant.
 
+## Stage 4 reliability and security status
+
+Long-running Claude runs now receive a persistent SQLite job record with pending/running/completed/failed
+states, an idempotent claim, attempt count, safe error text, status lookup, and one bounded retry. Execution
+still uses FastAPI `BackgroundTasks`; this is **not a durable queue** and does not survive process loss as
+resumable work. The app still uses the optional shared `STUDIO_TOKEN`, not user registration, password
+login, workspace membership, or per-record tenant authorization. Campaigns, leads and reports must be
+treated as one trusted local workspace. Do not expose this build as a multi-user service or put different
+customers' data in one instance.
+
 ## Brief-only and optional Claude live research
 
 Sample and brief-only planning work without an API key. Brief-only mode creates deterministic ideas from
