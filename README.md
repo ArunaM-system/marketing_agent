@@ -22,6 +22,16 @@ they do **not** establish that a source semantically supports a claim, that publ
 or that online customer comments represent a market. Human review is required before relying on any
 claim or recommendation.
 
+## Stage 3 lead register
+
+The Leads workspace supports manual records, search/status filters, campaign association, validated CSV
+import with per-row errors and duplicate reporting, CSV/JSON export, and lead detail editing/deletion.
+Scoring is a transparent heuristic with factor explanations; it is not a validated prediction. Unknown
+fields receive no points. Brief-based discovery supplies only unverified role research prompts, never
+fabricated people, companies, email addresses, or phone numbers. Review references and independently
+verify details before use. Lead records currently share the application's local SQLite workspace and
+are not isolated by user or tenant.
+
 ## Brief-only and optional Claude live research
 
 Sample and brief-only planning work without an API key. Brief-only mode creates deterministic ideas from

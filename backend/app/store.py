@@ -36,6 +36,11 @@ def init():
             CREATE TABLE IF NOT EXISTS optouts(
                 address TEXT PRIMARY KEY, created TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS leads(
+                id TEXT PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL, data TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS leads_created_idx ON leads(created);
+            CREATE INDEX IF NOT EXISTS leads_updated_idx ON leads(updated);
         """)
         for (data,) in db.execute("SELECT data FROM campaigns").fetchall():
             run = json.loads(data)

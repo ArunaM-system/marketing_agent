@@ -20,6 +20,7 @@ import {
   LoaderCircle,
   CircleHelp,
   LockKeyhole,
+  ContactRound,
 } from 'lucide-react';
 import '@fontsource-variable/geist';
 import { api, Brief, Campaign, count, date, download, initials, modes, Workspace } from './core';
@@ -27,13 +28,15 @@ import { BriefForm } from './BriefForm';
 import { CampaignReport } from './Report';
 import { Optout, Suppressions } from './Outreach';
 import { Empty, ErrorLine, Modal, Status } from './shared';
+import { Leads } from './Leads';
 import './studio.css';
 
-type Page = 'Campaigns' | 'Approvals' | 'Opt-outs' | 'New campaign' | 'Agent report';
+type Page = 'Campaigns' | 'Approvals' | 'Opt-outs' | 'Leads' | 'New campaign' | 'Agent report';
 const nav = [
   ['Campaigns', FolderOpen],
   ['Approvals', ClipboardCheck],
   ['Opt-outs', Ban],
+  ['Leads', ContactRound],
 ] as const;
 function Listing({
   data,
@@ -395,6 +398,7 @@ function App() {
               }}
             />
           )}
+          {page === 'Leads' && <Leads campaigns={workspace.runs} notify={notify} />}
           {(page === 'Campaigns' || page === 'Approvals') && (
             <Listing key={page} data={workspace} queue={page === 'Approvals'} open={open} />
           )}

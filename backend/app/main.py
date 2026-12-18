@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import claude, store
 from .models import Brief, CHANNELS, Edit, RequestRun, Review
 from .outreach import router
+from .leads import router as leads_router
 from .planner import local_plan
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,7 @@ async def lifespan(app):
 app = FastAPI(title="Adople Campaign Studio", version="1.0.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 app.include_router(router)
+app.include_router(leads_router)
 
 
 @app.middleware("http")
