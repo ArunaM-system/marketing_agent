@@ -25,8 +25,17 @@ export type Summary = {
   reviews: Record<string, Review>;
 };
 export type Report = {
+  schema_version?: number;
   summary: string;
   audience: string;
+  research_findings?: {
+    category: 'company' | 'competitor';
+    subject: string;
+    statement: string;
+    evidence_status: 'sourced_fact' | 'assumption' | 'unknown';
+    sources: number[];
+    confidence?: 'High' | 'Medium' | 'Low' | null;
+  }[];
   budget: string;
   keywords: string[];
   issues: { title: string; impact: string; evidence: string; action: string; sources: number[] }[];

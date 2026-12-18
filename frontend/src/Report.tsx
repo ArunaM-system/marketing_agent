@@ -77,6 +77,30 @@ function Overview({ r }: { r: Campaign }) {
         </div>
         <Art />
       </div>
+      {!!data.research_findings?.length && (
+        <section className="section">
+          <div className="row between section wrap">
+            <h2>Company and competitor research</h2>
+            <small>Research contract v{data.schema_version ?? 'legacy'} · Up to 3 competitors</small>
+          </div>
+          <div className="card issues">
+            {data.research_findings.map((finding, i) => (
+              <div className="source" key={i}>
+                <div className="row between wrap">
+                  <b>{finding.subject}</b>
+                  <span className="tag neutral">
+                    {finding.category} · {finding.evidence_status.replace('_', ' ')}
+                    {finding.confidence ? ` · ${finding.confidence} confidence` : ''}
+                  </span>
+                </div>
+                <p>
+                  {finding.statement} <Links r={r} refs={finding.sources} />
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="row between section wrap">
         <h2>
           Growth pain points <span className="number">{data.issues.length}</span>

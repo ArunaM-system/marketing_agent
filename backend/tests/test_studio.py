@@ -6,8 +6,9 @@ import httpx
 import pytest
 
 from app import claude
+from app import store
 from app.main import app
-from app.models import CHANNELS, Brief
+from app.models import CHANNELS, Brief, ResearchFinding, Source
 from app.planner import SAMPLE, local_plan
 
 HEADERS = {"X-Adople": "studio"}
@@ -77,6 +78,8 @@ def test_channels_and_policy(client):
     assert [d["channel"] for d in r["report"]["drafts"]] == CHANNELS
     assert not r["sources"]
     assert all(c["confidence"] == "To verify" for c in r["report"]["contacts"])
+    assert r["report"]["schema_version"] == 2
+    assert r["report"]["research_findings"] == []
     assert list(create(client, channels=["SEO"])["reviews"]) == ["plan", "SEO"]
     for change in [
         {"website": "localhost"},
@@ -92,6 +95,113 @@ def test_channels_and_policy(client):
             ).status_code
             == 422
         )
+
+
+def test_brief_only_research_contract_needs_no_claude_key(client, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    response = client.post("/api/runs", json={"mode": "local", "brief": BRIEF})
+    assert response.status_code == 201
+    run = response.json()
+    assert run["mode"] == "local"
+    assert run["status"] == "ready"
+    assert run["report"]["schema_version"] == 2
+    assert run["report"]["research_findings"] == []
+    assert run["sources"] == []
+
+
+def test_legacy_saved_report_without_research_fields_remains_readable(client):
+    run = create(client)
+    with store.database() as db:
+        saved = store.load(db, run["id"])
+        saved["report"].pop("schema_version")
+        saved["report"].pop("research_findings")
+        store.save(db, saved)
+
+    loaded = client.get(f"/api/runs/{run['id']}")
+    assert loaded.status_code == 200
+    assert loaded.json()["report"]["summary"] == run["report"]["summary"]
+    assert "schema_version" not in loaded.json()["report"]
+    assert "research_findings" not in loaded.json()["report"]
+
+
+def test_research_findings_require_versioned_schema_and_valid_evidence():
+    report = local_plan(Brief(**BRIEF)).model_dump()
+    finding = {
+        "category": "company",
+        "subject": "Example Tools",
+        "statement": "Offers cutting tools.",
+        "evidence_status": "sourced_fact",
+        "sources": [1],
+        "confidence": "High",
+    }
+    report["research_findings"] = [finding]
+    validated = claude.Report.model_validate(report)
+    source = Source(
+        title="Products",
+        url="https://example.org/products",
+        excerpt="Example Tools offers industrial cutting tools for manufacturing.",
+    )
+    validated.check_research_evidence([source])
+
+    for sources in (
+        [],
+        [source.model_copy(update={"excerpt": "  "})],
+        [source.model_copy(update={"excerpt": "A completely unrelated excerpt."})],
+    ):
+        with pytest.raises(ValueError, match="source|excerpt|matching evidence"):
+            validated.check_research_evidence(sources)
+    invalid_ref = claude.Report.model_validate(
+        {**report, "research_findings": [{**finding, "sources": [2]}]}
+    )
+    with pytest.raises(ValueError, match="unavailable source"):
+        invalid_ref.check_research_evidence([source])
+
+    with pytest.raises(Exception):
+        claude.Report.model_validate({**report, "schema_version": 1})
+
+
+def test_research_findings_are_bounded_to_three_competitors():
+    report = local_plan(Brief(**BRIEF)).model_dump()
+    base = {
+        "category": "competitor",
+        "statement": "Publicly verified direct competitor.",
+        "evidence_status": "unknown",
+        "sources": [1],
+        "confidence": None,
+    }
+    report["research_findings"] = [
+        {**base, "subject": name} for name in ("One", "Two", "Three")
+    ]
+    claude.Report.model_validate(report)
+    with pytest.raises(Exception, match="at most three competitors"):
+        claude.Report.model_validate(
+            {**report, "research_findings": [*report["research_findings"], {**base, "subject": "Four"}]}
+        )
+    duplicate_subjects = claude.Report.model_validate(
+        {**report, "research_findings": [
+            {**base, "subject": "One"},
+            {**base, "subject": " one "},
+            {**base, "subject": "Two"},
+            {**base, "subject": "Three"},
+        ]}
+    )
+    assert len(duplicate_subjects.research_findings) == 4
+
+
+def test_research_finding_labels_and_prompt_asset():
+    with pytest.raises(Exception, match="at least one source"):
+        ResearchFinding(
+            category="company", subject="Example Tools", statement="Claim", evidence_status="sourced_fact"
+        )
+    no_confidence = ResearchFinding(
+        category="company", subject="Example Tools", statement="Cutting tools", evidence_status="sourced_fact", sources=[1]
+    )
+    assert no_confidence.confidence is None
+    sourced_unknown = ResearchFinding(
+        category="company", subject="Example Tools", statement="Unknown claim", evidence_status="unknown", sources=[1]
+    )
+    assert sourced_unknown.sources == [1]
+    assert "at most three direct competitors" in claude.RESEARCH_GUIDANCE
 
 
 def test_reviews_edits_stale_updates(client):

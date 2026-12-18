@@ -15,8 +15,10 @@ SAMPLE = Brief(
 
 def assemble(summary, audience, issues, contacts, weeks, metrics, budget, drafts, keywords):
     return Report(
+        schema_version=2,
         summary=summary,
         audience=audience,
+        research_findings=[],
         budget=budget,
         keywords=keywords,
         issues=[dict(title=t, impact=i, evidence=e, action=a, sources=[]) for t, i, e, a in issues],
