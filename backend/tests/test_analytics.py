@@ -9,7 +9,9 @@ from app.planner import SAMPLE
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ADOPLE_DB", str(tmp_path / "analytics.sqlite3"))
     monkeypatch.delenv("STUDIO_TOKEN", raising=False)
-    with TestClient(app, headers={"X-Adople": "studio"}) as test:
+    with TestClient(app) as test:
+        from conftest import register
+        register(test)
         yield test
 
 

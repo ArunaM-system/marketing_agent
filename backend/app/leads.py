@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import Field, field_validator
 
 from .models import Model
-from .store import database, now
+from .store import database, now, workspace_id
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
 
@@ -72,11 +72,11 @@ def unpack(row):
 
 def duplicate(db, item, exclude=""):
     if item.get("email"):
-        found = db.execute("SELECT id FROM leads WHERE lower(json_extract(data,'$.email'))=? AND id!=?", (item["email"].lower(), exclude)).fetchone()
+        found = db.execute("SELECT id FROM leads WHERE workspace_id=? AND lower(json_extract(data,'$.email'))=? AND id!=?", (workspace_id(), item["email"].lower(), exclude)).fetchone()
         if found: return found[0]
     key = (" ".join(item.get("full_name", "").casefold().split()), " ".join(item["company"].casefold().split()))
     if key[0]:
-        for (lead_id, payload) in db.execute("SELECT id,data FROM leads WHERE id!=?", (exclude,)):
+        for (lead_id, payload) in db.execute("SELECT id,data FROM leads WHERE workspace_id=? AND id!=?", (workspace_id(), exclude)):
             saved = json.loads(payload)
             if key == (" ".join(saved.get("full_name", "").casefold().split()), " ".join(saved["company"].casefold().split())): return lead_id
     return None
@@ -84,7 +84,7 @@ def duplicate(db, item, exclude=""):
 
 @router.get("")
 def list_leads(q: str = Query("", max_length=200), status: str = "", priority: str = "", campaign_id: str = "", classification: str = "", sort: str = "updated_at", page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200)):
-    with database() as db: rows = db.execute("SELECT data,created,updated FROM leads ORDER BY updated DESC").fetchall()
+    with database() as db: rows = db.execute("SELECT data,created,updated FROM leads WHERE workspace_id=? ORDER BY updated DESC", (workspace_id(),)).fetchall()
     items = [unpack(row) for row in rows]
     if q: items = [x for x in items if q.casefold() in json.dumps(x, ensure_ascii=False).casefold()]
     if status: items = [x for x in items if x["status"] == status]
@@ -102,14 +102,15 @@ def create_lead(data: LeadInput):
     with database() as db:
         dup = duplicate(db, item)
         if dup: raise HTTPException(409, f"Duplicate lead matches existing record {dup}.")
-        stamp = now(); db.execute("INSERT INTO leads VALUES(?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item)))
-        db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"application",stamp,json.dumps({"lead_source":item["source"]})))
+        if item["campaign_id"] and not db.execute("SELECT 1 FROM campaigns WHERE id=? AND workspace_id=?", (item["campaign_id"], workspace_id())).fetchone(): raise HTTPException(404, "Campaign not found.")
+        stamp = now(); db.execute("INSERT INTO leads(id,created,updated,data,workspace_id) VALUES(?,?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item), workspace_id()))
+        db.execute("INSERT INTO analytics_events(id,event,campaign_id,lead_id,source,occurred,data,workspace_id) VALUES(?,?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"application",stamp,json.dumps({"lead_source":item["source"]}),workspace_id()))
     return unpack((json.dumps(item), stamp, stamp))
 
 
 @router.get("/{lead_id}")
 def get_lead(lead_id: str):
-    with database() as db: row = db.execute("SELECT data,created,updated FROM leads WHERE id=?", (lead_id,)).fetchone()
+    with database() as db: row = db.execute("SELECT data,created,updated FROM leads WHERE id=? AND workspace_id=?", (lead_id, workspace_id())).fetchone()
     if not row: raise HTTPException(404, "Lead not found.")
     return unpack(row)
 
@@ -118,21 +119,22 @@ def get_lead(lead_id: str):
 def update_lead(lead_id: str, data: LeadInput):
     item = data.model_dump(); item["id"] = lead_id
     with database() as db:
-        row = db.execute("SELECT created,data FROM leads WHERE id=?", (lead_id,)).fetchone()
+        row = db.execute("SELECT created,data FROM leads WHERE id=? AND workspace_id=?", (lead_id, workspace_id())).fetchone()
         if not row: raise HTTPException(404, "Lead not found.")
         dup = duplicate(db, item, lead_id)
         if dup: raise HTTPException(409, f"Duplicate lead matches existing record {dup}.")
-        old = json.loads(row[1]); stamp = now(); db.execute("UPDATE leads SET updated=?,data=? WHERE id=?", (stamp, json.dumps(item), lead_id)); created = row[0]
+        if item["campaign_id"] and not db.execute("SELECT 1 FROM campaigns WHERE id=? AND workspace_id=?", (item["campaign_id"], workspace_id())).fetchone(): raise HTTPException(404, "Campaign not found.")
+        old = json.loads(row[1]); stamp = now(); db.execute("UPDATE leads SET updated=?,data=? WHERE id=? AND workspace_id=?", (stamp, json.dumps(item), lead_id, workspace_id())); created = row[0]
         if item["status"] != old.get("status"):
             event = "lead_qualified" if item["status"] == "Qualified" else "lead_disqualified" if item["status"] == "Disqualified" else "lead_status_changed"
-            db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,event,item["campaign_id"],lead_id,"application",stamp,json.dumps({"from":old.get("status"),"to":item["status"]})))
+            db.execute("INSERT INTO analytics_events(id,event,campaign_id,lead_id,source,occurred,data,workspace_id) VALUES(?,?,?,?,?,?,?,?)", (uuid4().hex,event,item["campaign_id"],lead_id,"application",stamp,json.dumps({"from":old.get("status"),"to":item["status"]}),workspace_id()))
     return unpack((json.dumps(item), created, stamp))
 
 
 @router.delete("/{lead_id}", status_code=204)
 def delete_lead(lead_id: str):
     with database() as db:
-        if not db.execute("DELETE FROM leads WHERE id=?", (lead_id,)).rowcount: raise HTTPException(404, "Lead not found.")
+        if not db.execute("DELETE FROM leads WHERE id=? AND workspace_id=?", (lead_id, workspace_id())).rowcount: raise HTTPException(404, "Lead not found.")
     return Response(status_code=204)
 
 
@@ -165,8 +167,9 @@ def import_csv(data: dict):
                             raw["evidence"] = [part.strip() for part in evidence.split(";") if part.strip()]
                     item = LeadInput.model_validate(raw).model_dump(); item["id"] = uuid4().hex; found = duplicate(db, item)
                     if found: duplicates.append({"row": line, "existing_id": found}); continue
-                    stamp=now(); db.execute("INSERT INTO leads VALUES(?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item))); created.append(item["id"])
-                    db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"imported",stamp,json.dumps({"lead_source":item["source"],"imported_at":stamp})))
+                    if item["campaign_id"] and not db.execute("SELECT 1 FROM campaigns WHERE id=? AND workspace_id=?", (item["campaign_id"], workspace_id())).fetchone(): raise HTTPException(404, "Campaign not found.")
+                    stamp=now(); db.execute("INSERT INTO leads(id,created,updated,data,workspace_id) VALUES(?,?,?,?,?)", (item["id"], stamp, stamp, json.dumps(item), workspace_id())); created.append(item["id"])
+                    db.execute("INSERT INTO analytics_events(id,event,campaign_id,lead_id,source,occurred,data,workspace_id) VALUES(?,?,?,?,?,?,?,?)", (uuid4().hex,"lead_created",item["campaign_id"],item["id"],"imported",stamp,json.dumps({"lead_source":item["source"],"imported_at":stamp}),workspace_id()))
                 except Exception as exc: errors.append({"row": line, "error": str(exc)[:300]})
         return {"created": len(created), "ids": created, "duplicates": duplicates, "errors": errors}
     except csv.Error as exc: raise HTTPException(422, "Malformed CSV.") from exc
@@ -174,7 +177,7 @@ def import_csv(data: dict):
 
 @router.get("/export/csv")
 def export_csv():
-    with database() as db: rows=db.execute("SELECT data,created,updated FROM leads ORDER BY created").fetchall()
+    with database() as db: rows=db.execute("SELECT data,created,updated FROM leads WHERE workspace_id=? ORDER BY created", (workspace_id(),)).fetchall()
     fields=list(LeadInput.model_fields)+["id","created_at","updated_at","score","classification"]
     out=io.StringIO(); writer=csv.DictWriter(out, fieldnames=fields, extrasaction="ignore"); writer.writeheader()
     for row in rows:
@@ -184,5 +187,5 @@ def export_csv():
 
 @router.get("/export/json")
 def export_json():
-    with database() as db: rows=db.execute("SELECT data,created,updated FROM leads ORDER BY created").fetchall()
+    with database() as db: rows=db.execute("SELECT data,created,updated FROM leads WHERE workspace_id=? ORDER BY created", (workspace_id(),)).fetchall()
     return {"items": [unpack(row) for row in rows], "exported_at": now()}

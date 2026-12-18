@@ -98,6 +98,13 @@ export type Campaign = Summary & {
   }[];
 };
 export type Workspace = { runs: Summary[]; live: boolean; channels: string[] };
+export type UserSession = {
+  id: string;
+  email: string;
+  workspaces: { id: string; name: string; role: 'owner' | 'member' }[];
+  active_workspace_id: string;
+  active_role: 'owner' | 'member';
+};
 export type Notice = (s: string) => void;
 export type Commit = (run: Campaign, message?: string) => void;
 export const modes = { sample: 'Sample run', local: 'Brief only', live: 'Claude research' };
@@ -117,28 +124,34 @@ export const count = (r: Summary) =>
   Object.values(r.reviews).filter((x) => x.decision !== 'approved').length;
 
 export async function api<T>(path: string, body?: unknown, method = body ? 'POST' : 'GET'): Promise<T> {
-  const token = sessionStorage.getItem('access');
+  const csrf = document.cookie
+    .split('; ')
+    .find((item) => item.startsWith('adople_csrf='))
+    ?.slice('adople_csrf='.length);
+  const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
   const res = await fetch('/api' + path, {
     method,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      'X-Adople': 'studio',
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(unsafe && csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf) } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 401) {
     window.dispatchEvent(new Event('locked'));
-    throw Error('Enter the correct workspace access code.');
+    throw Error('Sign in to continue. Your session may have expired.');
   }
   if (!res.ok) {
     const e = (await res.json().catch(() => ({}))).detail;
+    if (res.status === 401) window.dispatchEvent(new Event('locked'));
     throw Error(
       Array.isArray(e)
         ? e.map((x) => x.loc.slice(1).join(' ') + ' ' + x.msg).join('. ')
         : e || 'Request failed. Check that FastAPI is running.',
     );
   }
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 export function download(name: string, text: string, type: string) {

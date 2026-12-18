@@ -3,7 +3,6 @@ import logging
 import json
 import os
 from pathlib import Path
-import secrets
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import claude, store
+from . import auth
 from .models import Brief, CHANNELS, Edit, RequestRun, Review
 from .outreach import router
 from .leads import router as leads_router
@@ -29,8 +29,6 @@ log = logging.getLogger("adople")
 @asynccontextmanager
 async def lifespan(app):
     store.init()
-    if not list(store.summaries()):
-        store.sample()
     yield
 
 
@@ -40,6 +38,7 @@ app.include_router(router)
 app.include_router(leads_router)
 app.include_router(integrations_router)
 app.include_router(analytics_router)
+app.include_router(auth.router)
 
 
 @app.middleware("http")
@@ -51,14 +50,23 @@ async def protect(request: Request, call_next):
             f"https://{request.headers.get('host')}",
         }:
             return JSONResponse({"detail": "Cross-origin request refused."}, 403)
-        if request.method not in {"GET", "HEAD"} and request.headers.get("x-adople") != "studio":
-            return JSONResponse({"detail": "Missing studio request header."}, 403)
-        token = os.getenv("STUDIO_TOKEN")
-        if token and not secrets.compare_digest(
-            request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()
-        ):
-            return JSONResponse({"detail": "Workspace access code required."}, 401)
-    response = await call_next(request)
+        public_auth = {"/api/auth/register", "/api/auth/login"}
+        if request.url.path not in {"/api/health", *public_auth}:
+            user = auth.authenticate(request)
+            if not user:
+                return JSONResponse({"detail": "Authentication required."}, 401)
+            request.state.user = user
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and not auth.csrf_valid(request, user):
+                return JSONResponse({"detail": "CSRF validation failed."}, 403)
+            token = store.set_workspace(user["workspace_id"])
+            try:
+                response = await call_next(request)
+            finally:
+                store.reset_workspace(token)
+        else:
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
@@ -68,8 +76,15 @@ async def protect(request: Request, call_next):
 
 
 @app.get("/api/workspace")
-def workspace():
+def workspace(request: Request):
+    if not list(store.summaries()):
+        store.sample()
     return {"runs": list(store.summaries()), "live": claude.configured(), "channels": CHANNELS}
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.get("/api/runs/{key}")
@@ -83,9 +98,17 @@ def new_sample():
     return store.sample()
 
 
-def run_live(key: str, brief: Brief):
+def run_live(key: str, brief: Brief, tenant: str):
+    token = store.set_workspace(tenant)
+    try:
+        _run_live(key, brief, tenant)
+    finally:
+        store.reset_workspace(token)
+
+
+def _run_live(key: str, brief: Brief, tenant: str):
     with store.database() as db:
-        claimed = db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE campaign_id=? AND state IN ('pending','failed') AND attempts<2", (store.now(), key)).rowcount
+        claimed = db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE campaign_id=? AND workspace_id=? AND state IN ('pending','failed') AND attempts<2", (store.now(), key, tenant)).rowcount
         if not claimed:
             return
     def progress(step):
@@ -106,25 +129,28 @@ def run_live(key: str, brief: Brief):
         with store.change(key) as (_, job):
             job.update(status="failed", error=error)
         with store.database() as db:
-            db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND state='running'", (error, store.now(), key))
+            db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND workspace_id=? AND state='running'", (error, store.now(), key, tenant))
     else:
         with store.database() as db:
-            db.execute("UPDATE jobs SET state='completed',error='',updated=? WHERE campaign_id=? AND state='running'", (store.now(), key))
+            db.execute("UPDATE jobs SET state='completed',error='',updated=? WHERE campaign_id=? AND workspace_id=? AND state='running'", (store.now(), key, tenant))
 
 
 @app.post("/api/runs", status_code=201)
-def new_run(data: RequestRun, tasks: BackgroundTasks):
+def new_run(data: RequestRun, tasks: BackgroundTasks, request: Request):
+    tenant = request.state.user["workspace_id"]
     brief = data.brief
     if data.mode == "live":
+        if request.state.user["role"] != "owner":
+            raise HTTPException(403, "Workspace owner role required for live research jobs.")
         if not claude.configured():
             raise HTTPException(503, "Configure ANTHROPIC_API_KEY and restart for live research.")
         if urlsplit(brief.website).hostname.endswith((".example", ".test", ".invalid")):
             raise HTTPException(422, "Live research requires a real domain.")
-        job = store.create(brief, data.mode)
-        tasks.add_task(run_live, job["id"], brief)
+        job = store.create(brief, data.mode, tenant)
+        tasks.add_task(run_live, job["id"], brief, tenant)
         return job
     report = local_plan(brief)
-    return store.finish(store.create(brief, data.mode)["id"], brief, report, [])
+    return store.finish(store.create(brief, data.mode, tenant)["id"], brief, report, [], tenant)
 
 
 @app.get("/api/jobs/{campaign_id}")
@@ -133,19 +159,20 @@ def get_job(campaign_id: str):
 
 
 @app.post("/api/jobs/{campaign_id}/retry")
-def retry_job(campaign_id: str, tasks: BackgroundTasks):
+def retry_job(campaign_id: str, tasks: BackgroundTasks, request: Request):
+    tenant = request.state.user["workspace_id"]
     with store.database() as db:
-        job = db.execute("SELECT state,attempts FROM jobs WHERE campaign_id=?", (campaign_id,)).fetchone()
+        job = db.execute("SELECT state,attempts FROM jobs WHERE campaign_id=? AND workspace_id=?", (campaign_id, tenant)).fetchone()
         if not job:
             raise HTTPException(404, "Background job not found.")
         if job[0] != "failed" or job[1] >= 2:
             raise HTTPException(409, "Only a failed job with a remaining attempt can be retried.")
-        campaign = store.load(db, campaign_id)
+        campaign = store.load(db, campaign_id, tenant)
         from .models import Brief
         brief = Brief.model_validate(campaign["brief"])
-        db.execute("UPDATE jobs SET state='pending',error='',updated=? WHERE campaign_id=? AND state='failed'", (store.now(), campaign_id))
-        db.execute("UPDATE campaigns SET data=? WHERE id=?", (json.dumps({**campaign, "status":"running", "error":""}), campaign_id))
-    tasks.add_task(run_live, campaign_id, brief)
+        db.execute("UPDATE jobs SET state='pending',error='',updated=? WHERE campaign_id=? AND workspace_id=? AND state='failed'", (store.now(), campaign_id, tenant))
+        db.execute("UPDATE campaigns SET data=? WHERE id=? AND workspace_id=?", (json.dumps({**campaign, "status":"running", "error":""}), campaign_id, tenant))
+    tasks.add_task(run_live, campaign_id, brief, tenant)
     return store.job_record(campaign_id)
 
 

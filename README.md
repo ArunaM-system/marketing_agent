@@ -29,18 +29,19 @@ import with per-row errors and duplicate reporting, CSV/JSON export, and lead de
 Scoring is a transparent heuristic with factor explanations; it is not a validated prediction. Unknown
 fields receive no points. Brief-based discovery supplies only unverified role research prompts, never
 fabricated people, companies, email addresses, or phone numbers. Review references and independently
-verify details before use. Lead records currently share the application's local SQLite workspace and
-are not isolated by user or tenant.
+verify details before use. Lead records are scoped to the authenticated workspace.
 
 ## Stage 4 reliability and security status
 
-Long-running Claude runs now receive a persistent SQLite job record with pending/running/completed/failed
-states, an idempotent claim, attempt count, safe error text, status lookup, and one bounded retry. Execution
-still uses FastAPI `BackgroundTasks`; this is **not a durable queue** and does not survive process loss as
-resumable work. The app still uses the optional shared `STUDIO_TOKEN`, not user registration, password
-login, workspace membership, or per-record tenant authorization. Campaigns, leads and reports must be
-treated as one trusted local workspace. Do not expose this build as a multi-user service or put different
-customers' data in one instance.
+Accounts use Argon2id password hashes, opaque server-side sessions, HttpOnly session cookies, idle and
+absolute expiration, revocable logout, and CSRF token validation on unsafe requests. Registration creates
+a private owner workspace. Owners may add registered members; members cannot administer membership.
+Campaigns, reports, research, leads, analytics events, jobs, integration settings and opt-outs are scoped
+to the active workspace, including direct record IDs, exports, imports and background job updates. Legacy
+rows are preserved byte-for-byte and assigned to an inaccessible-to-new-users legacy workspace; set
+`LEGACY_WORKSPACE_OWNER_EMAIL` to explicitly grant a registered account owner access to those records.
+Schema changes are tracked by ordered SQLite migrations. Claude execution still uses FastAPI
+`BackgroundTasks`; this is **not a durable queue** and does not survive process loss as resumable work.
 
 ## Stage 5 provider status
 
@@ -104,7 +105,11 @@ The app does not send, publish, schedule or buy. It creates one handoff preview 
 
 ## Protect the workspace
 
-The service binds to loopback by default. On a shared computer, configure `STUDIO_TOKEN` in `backend/.env` before launching. Keep this private app on a trusted network. The optional Docker Compose configuration also binds to loopback and stores SQLite data in a persistent volume.
+The service binds to loopback by default. Registration is available to users able to reach the service;
+restrict network exposure appropriately. Set `COOKIE_SECURE=true` when serving over HTTPS, and set
+`LEGACY_WORKSPACE_OWNER_EMAIL` only when intentionally assigning the pre-authentication database to a
+known registered owner. The optional Docker Compose configuration binds to loopback and stores SQLite
+data in a persistent volume.
 
 ## Checks
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, field_validator, model_validator
 
 from .models import Model, Short, Version, web_url
-from .store import change, database, load, now
+from .store import change, database, load, now, workspace_id
 
 router = APIRouter(prefix="/api")
 EMAIL = re.compile(r"[a-zA-Z0-9_+.%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}")
@@ -63,7 +63,7 @@ class Confirm(Handoff):
 
 
 def blocked(db, address):
-    if db.execute("SELECT 1 FROM optouts WHERE address=?", (address,)).fetchone():
+    if db.execute("SELECT 1 FROM optouts WHERE workspace_id=? AND address=?", (workspace_id(), address)).fetchone():
         raise HTTPException(409, "This destination has opted out. Handoff blocked.")
 
 
@@ -72,14 +72,14 @@ def optouts():
     with database() as db:
         return [
             {"address": a, "created": t}
-            for a, t in db.execute("SELECT address,created FROM optouts ORDER BY created DESC")
+            for a, t in db.execute("SELECT address,created FROM optouts WHERE workspace_id=? ORDER BY created DESC", (workspace_id(),))
         ]
 
 
 @router.post("/optouts")
 def optout(data: Suppression):
     with database() as db:
-        db.execute("INSERT OR IGNORE INTO optouts VALUES (?,?)", (data.address, now()))
+        db.execute("INSERT OR IGNORE INTO optouts(address,created,workspace_id) VALUES (?,?,?)", (data.address, now(), workspace_id()))
     return {"blocked": True}
 
 

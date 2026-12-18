@@ -25,7 +25,7 @@ import {
   ChartNoAxesCombined,
 } from 'lucide-react';
 import '@fontsource-variable/geist';
-import { api, Brief, Campaign, count, date, download, initials, modes, Workspace } from './core';
+import { api, Brief, Campaign, count, date, download, initials, modes, UserSession, Workspace } from './core';
 import { BriefForm } from './BriefForm';
 import { CampaignReport } from './Report';
 import { Optout, Suppressions } from './Outreach';
@@ -128,6 +128,8 @@ function App() {
   const [toast, tell] = useState('');
   const [error, fail] = useState('');
   const [locked, lock] = useState(false);
+  const [account, setAccount] = useState<UserSession>();
+  const [memberEmail, setMemberEmail] = useState('');
   const [loading, wait] = useState(false);
   const timer = useRef<number>();
   const sequence = useRef(0);
@@ -148,6 +150,11 @@ function App() {
     load(data);
     suppress(items);
     return data;
+  }
+  async function loadSession() {
+    const value = await api<UserSession>('/auth/session');
+    setAccount(value);
+    return value;
   }
   async function open(id: string, t = 0, target?: string) {
     const n = ++sequence.current;
@@ -175,6 +182,7 @@ function App() {
   async function init() {
     fail('');
     try {
+      await loadSession();
       const data = await refresh();
       lock(false);
       const last = localStorage.getItem('last');
@@ -187,7 +195,7 @@ function App() {
   useEffect(() => {
     const onLock = () => lock(true);
     window.addEventListener('locked', onLock);
-    void init();
+    void init().catch(() => lock(true));
     return () => window.removeEventListener('locked', onLock);
   }, []);
   useEffect(() => {
@@ -225,26 +233,41 @@ function App() {
     localStorage.setItem('last', value.id);
     refresh().catch((e) => fail(e.message));
   }
-  if (locked)
+  if (locked || !account)
     return (
       <div className="center">
         <form
           className="card form"
           onSubmit={(e) => {
             e.preventDefault();
-            sessionStorage.setItem('access', String(new FormData(e.currentTarget).get('token')));
-            void init();
+            const values = new FormData(e.currentTarget);
+            const email = String(values.get('email'));
+            const password = String(values.get('password'));
+            const action = String((e.nativeEvent as SubmitEvent).submitter && ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement).value || 'login');
+            wait(true);
+            fail('');
+            api('/auth/' + action, { email, password })
+              .then(() => { lock(false); return init(); })
+              .catch((x) => fail((x as Error).message))
+              .finally(() => wait(false));
           }}
         >
           <h2>
             <LockKeyhole />
-            Unlock workspace
+            {locked ? 'Sign in to continue' : 'Welcome to Adople AI'}
           </h2>
           <label>
-            Workspace access code
-            <input type="password" required name="token" />
+            Email address
+            <input type="email" autoComplete="email" required name="email" />
           </label>
-          <button className="primary">Continue</button>
+          <label>
+            Password
+            <input type="password" autoComplete={locked ? 'current-password' : 'new-password'} minLength={12} required name="password" />
+          </label>
+          <div className="row wrap">
+            <button className="primary" name="action" value="login" disabled={loading}>Sign in</button>
+            <button name="action" value="register" disabled={loading}>Create account</button>
+          </div>
           <ErrorLine error={error} />
         </form>
       </div>
@@ -379,6 +402,25 @@ function App() {
           )}
         </header>
         <div className="content">
+          <div className="row wrap workspace-bar">
+            <label>Workspace
+              <select aria-label="Active workspace" value={account.active_workspace_id} onChange={(e) => {
+                api('/auth/switch-workspace', { workspace_id: e.target.value }).then(() => init()).catch((x) => fail(x.message));
+              }}>
+                {account.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name} · {w.role}</option>)}
+              </select>
+            </label>
+            <form className="row workspace-create" onSubmit={(e) => {
+              e.preventDefault();
+              const form = e.currentTarget;
+              const name = String(new FormData(form).get('workspace'));
+              api('/auth/workspaces', { name }).then(() => { form.reset(); return init(); }).catch((x) => fail(x.message));
+            }}>
+              <label>New workspace<input name="workspace" required maxLength={120} /></label>
+              <button type="submit">Create workspace</button>
+            </form>
+            <span>{account.email} · {account.active_role}</span>
+          </div>
           <ErrorLine error={error} />
           {report && (
             <CampaignReport
@@ -536,16 +578,25 @@ function App() {
               <ShieldCheck />
               Manage opt-outs
             </button>
-            {sessionStorage.getItem('access') && (
-              <button
-                onClick={() => {
-                  sessionStorage.removeItem('access');
-                  location.reload();
-                }}
-              >
-                Lock workspace
-              </button>
+            {account.active_role === 'owner' && (
+              <form className="row workspace-create" onSubmit={(e) => {
+                e.preventDefault();
+                api('/auth/members', { email: memberEmail, role: 'member' })
+                  .then((result: any) => { notify('Added ' + result.email + ' as a member.'); setMemberEmail(''); })
+                  .catch((x) => fail(x.message));
+              }}>
+                <label>Add registered member<input type="email" required value={memberEmail} onChange={(e) => setMemberEmail(e.target.value)} /></label>
+                <button type="submit">Add member</button>
+              </form>
             )}
+            <button onClick={() => {
+              api('/auth/logout', {}, 'POST').finally(() => {
+                setAccount(undefined);
+                load(undefined);
+                setRun(undefined);
+                lock(true);
+              });
+            }}>Sign out</button>
           </div>
         </Modal>
       )}

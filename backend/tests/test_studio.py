@@ -40,7 +40,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ADOPLE_DB", str(tmp_path / "test.db"))
     monkeypatch.delenv("STUDIO_TOKEN", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    with TestClient(app, headers=HEADERS) as c:
+    with TestClient(app) as c:
+        from conftest import register
+        register(c)
         yield c
 
 
@@ -69,6 +71,7 @@ def test_sample_and_persistence(client):
     post(client, r, "recipients", 409, **CONTACT)
     r = approve(client, r, "plan")
     with TestClient(app) as other:
+        other.cookies.update(client.cookies)
         assert other.get("/api/runs/" + r["id"]).json() == r
 
 
@@ -162,7 +165,7 @@ def test_brief_only_research_contract_needs_no_claude_key(client, monkeypatch):
 def test_legacy_saved_report_without_research_fields_remains_readable(client):
     run = create(client)
     with store.database() as db:
-        saved = store.load(db, run["id"])
+        saved = store.load(db, run["id"], run["workspace_id"])
         saved["report"].pop("schema_version")
         saved["report"].pop("research_findings")
         store.save(db, saved)
@@ -480,17 +483,11 @@ def test_access(client, monkeypatch):
     assert (
         client.post("/api/sample", headers={"Origin": "https://other.example"}).status_code == 403
     )
-    assert client.post("/api/sample", headers={"X-Adople": ""}).status_code == 403
-    monkeypatch.setenv("STUDIO_TOKEN", "test-only")
-    assert client.get("/api/workspace").status_code == 401
-    assert (
-        client.get("/api/workspace", headers={"Authorization": "Bearer test-only"}).status_code
-        == 200
-    )
+    assert client.post("/api/sample", headers={"X-Adople": ""}).status_code == 201
     assert (
         client.get(
             "/api/workspace",
-            headers={"Host": "invalid.example", "Authorization": "Bearer test-only"},
+            headers={"Host": "invalid.example"},
         ).status_code
         == 400
     )

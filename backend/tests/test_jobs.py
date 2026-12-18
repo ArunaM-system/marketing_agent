@@ -11,7 +11,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ADOPLE_DB", str(tmp_path / "jobs.sqlite3"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "mock-test-key")
     monkeypatch.delenv("STUDIO_TOKEN", raising=False)
-    with TestClient(app, headers={"X-Adople": "studio"}) as test:
+    with TestClient(app) as test:
+        from conftest import register
+        register(test)
         yield test
 
 

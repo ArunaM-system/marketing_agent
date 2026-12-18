@@ -7,16 +7,17 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Response
 
-from .store import database, now
+from .store import database, now, workspace_id
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 
 def build_report(campaign_id="", start="", end=""):
+    tenant = workspace_id()
     with database() as db:
-        campaigns = {r["id"]: r for r in (json.loads(row[0]) for row in db.execute("SELECT data FROM campaigns"))}
-        leads = [json.loads(d) | {"created_at": c, "updated_at": u} for d,c,u in db.execute("SELECT data,created,updated FROM leads")]
-        events = [dict(event=e,campaign_id=c,lead_id=l,source=s,occurred_at=t,**json.loads(d)) for e,c,l,s,t,d in db.execute("SELECT event,campaign_id,lead_id,source,occurred,data FROM analytics_events")]
+        campaigns = {r["id"]: r for r in (json.loads(row[0]) for row in db.execute("SELECT data FROM campaigns WHERE workspace_id=?", (tenant,)))}
+        leads = [json.loads(d) | {"created_at": c, "updated_at": u} for d,c,u in db.execute("SELECT data,created,updated FROM leads WHERE workspace_id=?", (tenant,))]
+        events = [dict(event=e,campaign_id=c,lead_id=l,source=s,occurred_at=t,**json.loads(d)) for e,c,l,s,t,d in db.execute("SELECT event,campaign_id,lead_id,source,occurred,data FROM analytics_events WHERE workspace_id=?", (tenant,))]
     if campaign_id and campaign_id not in campaigns: raise HTTPException(404,"Campaign not found.")
     def within(value):
         day=value[:10]
@@ -66,9 +67,10 @@ def record_event(data, imported=False):
     except ValueError as exc: raise HTTPException(422,"occurred_at must be an ISO timestamp.") from exc
     payload={k:v for k,v in data.items() if k not in {"event","source","campaign_id","lead_id","occurred_at"}}
     with database() as db:
-        if cid and not db.execute("SELECT 1 FROM campaigns WHERE id=?",(cid,)).fetchone(): raise HTTPException(404,"Campaign not found.")
-        if lid and not db.execute("SELECT 1 FROM leads WHERE id=?",(lid,)).fetchone(): raise HTTPException(404,"Lead not found.")
-        db.execute("INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?)",(uuid4().hex,event,cid,lid,source,occurred,json.dumps(payload)))
+        if cid and not db.execute("SELECT 1 FROM campaigns WHERE id=? AND workspace_id=?",(cid,workspace_id())).fetchone(): raise HTTPException(404,"Campaign not found.")
+        if lid and not db.execute("SELECT 1 FROM leads WHERE id=? AND workspace_id=?",(lid,workspace_id())).fetchone(): raise HTTPException(404,"Lead not found.")
+        if cid and lid and not db.execute("SELECT 1 FROM leads WHERE id=? AND workspace_id=? AND json_extract(data,'$.campaign_id')=?",(lid,workspace_id(),cid)).fetchone(): raise HTTPException(404,"Lead not found.")
+        db.execute("INSERT INTO analytics_events(id,event,campaign_id,lead_id,source,occurred,data,workspace_id) VALUES(?,?,?,?,?,?,?,?)",(uuid4().hex,event,cid,lid,source,occurred,json.dumps(payload),workspace_id()))
     return {"recorded":True,"event":event,"source":source,"occurred_at":occurred}
 
 

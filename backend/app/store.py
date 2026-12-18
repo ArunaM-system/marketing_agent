@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +10,24 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .models import Brief
+from .migrations import migrate
+
+_workspace: ContextVar[str | None] = ContextVar("workspace_id", default=None)
+
+
+def workspace_id() -> str:
+    value = _workspace.get()
+    if not value:
+        raise RuntimeError("Authenticated workspace context is required.")
+    return value
+
+
+def set_workspace(value: str):
+    return _workspace.set(value)
+
+
+def reset_workspace(token):
+    _workspace.reset(token)
 
 
 def now():
@@ -20,6 +39,7 @@ def database():
     path = Path(os.getenv("ADOPLE_DB", "data/adople.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10)
+    conn.execute("PRAGMA foreign_keys=ON")
     try:
         with conn:
             yield conn
@@ -29,48 +49,28 @@ def database():
 
 def init():
     with database() as db:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS campaigns(
-                id TEXT PRIMARY KEY, created TEXT NOT NULL, data TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS optouts(
-                address TEXT PRIMARY KEY, created TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS leads(
-                id TEXT PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL, data TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS leads_created_idx ON leads(created);
-            CREATE INDEX IF NOT EXISTS leads_updated_idx ON leads(updated);
-            CREATE TABLE IF NOT EXISTS jobs(
-                id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
-                created TEXT NOT NULL, updated TEXT NOT NULL,
-                FOREIGN KEY(campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs(state,updated);
-            CREATE TABLE IF NOT EXISTS integration_config(
-                provider TEXT PRIMARY KEY, data TEXT NOT NULL, updated TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS analytics_events(
-                id TEXT PRIMARY KEY, event TEXT NOT NULL, campaign_id TEXT NOT NULL DEFAULT '',
-                lead_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, occurred TEXT NOT NULL,
-                data TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS analytics_event_time_idx ON analytics_events(occurred,event);
-            CREATE INDEX IF NOT EXISTS analytics_campaign_idx ON analytics_events(campaign_id,occurred);
-        """)
-        for (data,) in db.execute("SELECT data FROM campaigns").fetchall():
+        migrate(db)
+        # Give the migration-created workspace only to the explicitly configured legacy owner.
+        legacy_email = os.getenv("LEGACY_WORKSPACE_OWNER_EMAIL", "").strip().casefold()
+        if legacy_email:
+            owner = db.execute("SELECT id FROM users WHERE email=?", (legacy_email,)).fetchone()
+            if owner:
+                db.execute("INSERT OR IGNORE INTO memberships(user_id,workspace_id,role,created) VALUES(?,?,?,?)", (owner[0], "__legacy_workspace__", "owner", now()))
+                db.execute("UPDATE workspaces SET name='Legacy workspace' WHERE id='__legacy_workspace__'")
+        for data, tenant in db.execute("SELECT data,workspace_id FROM campaigns").fetchall():
             run = json.loads(data)
             if run["status"] == "running":
                 run.update(
                     status="failed", error="Run interrupted by server restart. Run the brief again."
                 )
+                run["workspace_id"] = tenant
                 save(db, run)
-                db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND state='running'", (run["error"], now(), run["id"]))
+                db.execute("UPDATE jobs SET state='failed',error=?,updated=? WHERE campaign_id=? AND workspace_id=? AND state='running'", (run["error"], now(), run["id"], tenant))
 
 
-def load(db, key):
-    row = db.execute("SELECT data FROM campaigns WHERE id=?", (key,)).fetchone()
+def load(db, key, tenant=None):
+    tenant = tenant or workspace_id()
+    row = db.execute("SELECT data FROM campaigns WHERE id=? AND workspace_id=?", (key, tenant)).fetchone()
     if not row:
         raise HTTPException(404, "Campaign not found.")
     return json.loads(row[0])
@@ -78,12 +78,13 @@ def load(db, key):
 
 def save(db, run):
     db.execute(
-        "INSERT OR REPLACE INTO campaigns VALUES(?,?,?)",
-        (run["id"], run["created"], json.dumps(run, ensure_ascii=False)),
+        "INSERT INTO campaigns(id,created,data,workspace_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET created=excluded.created,data=excluded.data WHERE campaigns.workspace_id=excluded.workspace_id",
+        (run["id"], run["created"], json.dumps(run, ensure_ascii=False), run.get("workspace_id") or workspace_id()),
     )
 
 
-def create(brief: Brief, mode):
+def create(brief: Brief, mode, tenant=None):
+    tenant = tenant or workspace_id()
     run = dict(
         id=uuid4().hex,
         created=now(),
@@ -98,20 +99,21 @@ def create(brief: Brief, mode):
         version=1,
         events=[],
         recipients=[],
+        workspace_id=tenant,
     )
     with database() as db:
         save(db, run)
         if mode == "live":
             stamp = now()
-            db.execute("INSERT INTO jobs(id,campaign_id,state,attempts,error,created,updated) VALUES(?,?,'pending',0,'',?,?)", (run["id"], run["id"], stamp, stamp))
+            db.execute("INSERT INTO jobs(id,campaign_id,state,attempts,error,created,updated,workspace_id) VALUES(?,?,'pending',0,'',?,?,?)", (run["id"], run["id"], stamp, stamp, tenant))
     return run
 
 
 @contextmanager
-def change(key, version=None):
+def change(key, version=None, tenant=None):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        run = load(db, key)
+        run = load(db, key, tenant)
         if version is not None:
             if version != run["version"]:
                 raise HTTPException(409, "This report changed. Reload before reviewing.")
@@ -122,10 +124,10 @@ def change(key, version=None):
         save(db, run)
 
 
-def finish(key, brief, report, sources):
+def finish(key, brief, report, sources, tenant=None):
     report.check_channels(brief)
     report.quality_warnings = report.quality_report(sources, brief)
-    with change(key) as (_, run):
+    with change(key, tenant=tenant) as (_, run):
         run.update(
             status="ready",
             step=5,
@@ -139,23 +141,33 @@ def finish(key, brief, report, sources):
     return run
 
 
-def sample():
+def sample(tenant=None):
     from .planner import SAMPLE, example
 
-    return finish(create(SAMPLE, "sample")["id"], SAMPLE, example(), [])
+    return finish(create(SAMPLE, "sample", tenant)["id"], SAMPLE, example(), [], tenant)
 
 
-def summaries():
+def summaries(tenant=None):
+    tenant = tenant or workspace_id()
     with database() as db:
-        rows = db.execute("SELECT data FROM campaigns ORDER BY created DESC").fetchall()
+        rows = db.execute("SELECT data FROM campaigns WHERE workspace_id=? ORDER BY created DESC", (tenant,)).fetchall()
     for (data,) in rows:
         run = json.loads(data)
         yield {k: run[k] for k in ("id", "created", "status", "mode", "brief", "reviews")}
 
 
-def job_record(campaign_id):
+def job_record(campaign_id, tenant=None):
+    tenant = tenant or workspace_id()
     with database() as db:
-        row = db.execute("SELECT id,campaign_id,state,attempts,error,created,updated FROM jobs WHERE campaign_id=?", (campaign_id,)).fetchone()
+        row = db.execute("SELECT id,campaign_id,state,attempts,error,created,updated FROM jobs WHERE campaign_id=? AND workspace_id=?", (campaign_id, tenant)).fetchone()
     if not row:
         raise HTTPException(404, "Background job not found.")
     return dict(zip(("id", "campaign_id", "state", "attempts", "error", "created", "updated"), row))
+
+
+def remove(key, tenant=None):
+    tenant = tenant or workspace_id()
+    with database() as db:
+        cur = db.execute("DELETE FROM campaigns WHERE id=? AND workspace_id=?", (key, tenant))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Campaign not found.")

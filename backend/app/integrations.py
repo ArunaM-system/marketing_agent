@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field
 
 from .models import Model
-from .store import database, now
+from .store import database, now, workspace_id
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
@@ -43,7 +43,7 @@ def status():
 @router.get("/config")
 def get_config():
     with database() as db:
-        row = db.execute("SELECT data FROM integration_config WHERE provider='HubSpot'").fetchone()
+        row = db.execute("SELECT data FROM integration_config WHERE provider='HubSpot' AND workspace_id=?", (workspace_id(),)).fetchone()
     default = {"full_name": "firstname", "email": "email", "company": "company", "designation": "jobtitle"}
     return {"provider": "HubSpot", "field_mapping": json.loads(row[0]) if row else default, "connected": False}
 
@@ -55,7 +55,7 @@ def save_config(data: IntegrationConfig):
         raise HTTPException(422, "Map supported lead fields to non-empty provider field names.")
     payload = json.dumps(data.field_mapping)
     with database() as db:
-        db.execute("INSERT INTO integration_config(provider,data,updated) VALUES('HubSpot',?,?) ON CONFLICT(provider) DO UPDATE SET data=excluded.data,updated=excluded.updated", (payload, now()))
+        db.execute("INSERT INTO integration_config(provider,data,updated,workspace_id) VALUES('HubSpot',?,?,?) ON CONFLICT(workspace_id,provider) DO UPDATE SET data=excluded.data,updated=excluded.updated", (payload, now(), workspace_id()))
     return {"provider": "HubSpot", "field_mapping": data.field_mapping, "connected": False, "notice": "Mapping saved; provider is not connected and no records were synchronized."}
 
 

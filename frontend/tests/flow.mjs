@@ -19,7 +19,7 @@ const server = spawn(
     cwd: backend,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, ADOPLE_DB: join(folder, 'run.db'), ANTHROPIC_API_KEY: '', STUDIO_TOKEN: '' },
+    env: { ...process.env, ADOPLE_DB: join(folder, 'run.db'), ANTHROPIC_API_KEY: '', COOKIE_SECURE: 'false' },
   },
 );
 let browser;
@@ -55,7 +55,20 @@ try {
     await modal.waitFor({ state: 'hidden' });
   };
   await page.goto(url);
+  await page.getByLabel('Email address').fill('playwright-owner@example.org');
+  await page.getByLabel('Password').fill('PlaywrightPass123');
+  await click('Create account');
   await has('Sample run');
+  await page.getByRole('textbox', { name: 'New workspace' }).fill('Owner private workspace');
+  await click('Create workspace');
+  const second = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const secondPage = await second.newPage();
+  await secondPage.goto(url);
+  await secondPage.getByLabel('Email address').fill('playwright-member@example.org');
+  await secondPage.getByLabel('Password').fill('PlaywrightPass456');
+  await secondPage.getByRole('button', { name: 'Create account', exact: true }).click();
+  await secondPage.getByText('Sample run', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await secondPage.getByLabel('Active workspace').locator('option').filter({ hasText: 'Owner private workspace' }).count(), 0);
   await has('Customer insights');
   await has('Marketing strategy and recommendations');
   await has('Sources and evidence');
@@ -82,6 +95,15 @@ try {
   for (const c of ['LinkedIn', 'Google Search', 'SEO', 'WhatsApp', 'Email']) await click(c);
   await click('Run agent');
   await has('Brief only');
+  const ownerCampaignId = await page.evaluate(async () => {
+    const workspace = await (await fetch('/api/workspace')).json();
+    return workspace.runs.find((run) => run.brief.company === 'Lakeside Studio').id;
+  });
+  await secondPage.reload();
+  await secondPage.getByText('Sample run', { exact: true }).waitFor();
+  assert.equal(await secondPage.getByText('Lakeside Studio', { exact: true }).count(), 0);
+  assert.equal(await secondPage.evaluate(async (id) => (await fetch('/api/runs/' + id)).status, ownerCampaignId), 404);
+  await second.close();
   await has('Assumption · validate');
   await click('30-day plan');
   await approve('Review plan');
