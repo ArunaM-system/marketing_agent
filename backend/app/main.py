@@ -89,7 +89,7 @@ def run_live(key: str, brief: Brief):
         error = (
             str(exc)
             if isinstance(exc, claude.ResearchError)
-            else "Research failed. Review the brief and retry."
+            else "Research encountered an unexpected error. No report was saved. Retry; if it persists, contact support with the campaign ID."
         )
         log.error("Campaign %s failed (%s)", key, type(exc).__name__)
         with store.change(key) as (_, job):

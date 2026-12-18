@@ -247,3 +247,144 @@ def test_live_error_not_silently_replaced(client, monkeypatch):
     result = client.get("/api/runs/" + job["id"]).json()
     assert result["status"] == "failed" and "No cited" in result["error"]
     assert result["report"] is None
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (400, "rejected the research request"),
+        (401, "rejected the API key"),
+        (403, "denied access"),
+        (429, "rate limit"),
+        (503, "temporarily unavailable"),
+    ],
+)
+def test_claude_provider_errors_are_actionable_and_redacted(monkeypatch, status, expected):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret-key")
+
+    def respond(request):
+        return httpx.Response(status, json={"error": {"message": "private provider detail"}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(claude.ResearchError, match=expected) as error:
+            claude.message(client, messages=[])
+
+    assert "test-secret-key" not in str(error.value)
+    assert "private provider detail" not in str(error.value)
+
+
+def test_claude_missing_key_has_configuration_guidance(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(claude.ResearchError, match="not configured"):
+        claude.message(None, messages=[])
+
+
+def test_claude_provider_timeout_is_actionable(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret-key")
+
+    def timeout(request):
+        raise httpx.ReadTimeout("private timeout detail", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(timeout)) as client:
+        with pytest.raises(claude.ResearchError, match="timed out") as error:
+            claude.message(client, messages=[])
+
+    assert "test-secret-key" not in str(error.value)
+    assert "private timeout detail" not in str(error.value)
+
+
+def test_research_progress_stays_monotonic_across_report_retry(monkeypatch):
+    monkeypatch.setattr(claude, "discover", lambda *_: ([{"text": "Research", "sources": [1]}], [
+        claude.Source(title="Company", url="https://example.org/team", excerpt="Example team")
+    ]))
+    valid = local_plan(Brief(**BRIEF)).model_dump()
+    invalid = deepcopy(valid)
+    invalid["drafts"].pop()
+    responses = iter([invalid, valid])
+    monkeypatch.setattr(
+        claude,
+        "message",
+        lambda *args, **kwargs: {
+            "content": [{"type": "tool_use", "name": "campaign_report", "input": next(responses)}]
+        },
+    )
+    progress = []
+
+    report, sources = claude.research(Brief(**BRIEF), progress.append, None)
+
+    assert report.drafts
+    assert len(sources) == 1
+    assert progress == sorted(progress)
+    assert progress[-1] == 5
+    assert progress.count(5) == 1
+
+
+def test_invalid_report_after_retries_never_reports_completion(monkeypatch):
+    monkeypatch.setattr(claude, "discover", lambda *_: ([{"text": "Research", "sources": [1]}], [
+        claude.Source(title="Company", url="https://example.org/team", excerpt="Example team")
+    ]))
+    invalid_response = {"content": "not a list"}
+    monkeypatch.setattr(claude, "message", lambda *args, **kwargs: invalid_response)
+    progress = []
+
+    with pytest.raises(claude.ResearchError, match="valid campaign report"):
+        claude.research(Brief(**BRIEF), progress.append, None)
+
+    assert progress == [2, 3, 4]
+    assert progress == sorted(progress)
+
+
+def test_malformed_source_citation_has_safe_actionable_error(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret-key")
+    payload = {
+        "content": [
+            {
+                "type": "text",
+                "text": "Research",
+                "citations": [{"type": "web_search_result_location", "url": "not a public URL"}],
+            }
+        ],
+        "stop_reason": "end_turn",
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    ) as client:
+        with pytest.raises(claude.ResearchError, match="malformed source citation") as error:
+            claude.discover(client, Brief(**BRIEF))
+
+    assert "test-secret-key" not in str(error.value)
+
+
+def test_live_run_persists_safe_timeout_message(client, monkeypatch):
+    secret = "test-secret-key"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    def timeout(*args, **kwargs):
+        raise claude.ResearchError("Claude research timed out. Check your connection and retry.")
+
+    monkeypatch.setattr(claude, "research", timeout)
+    job = client.post("/api/runs", json={"mode": "live", "brief": BRIEF}).json()
+    result = client.get("/api/runs/" + job["id"]).json()
+
+    assert result["status"] == "failed"
+    assert "timed out" in result["error"]
+    assert secret not in json.dumps(result)
+    assert result["step"] == 1
+
+
+def test_unexpected_live_failure_is_actionable_without_exception_details(client, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-secret-key")
+    monkeypatch.setattr(
+        claude,
+        "research",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private provider payload")),
+    )
+
+    job = client.post("/api/runs", json={"mode": "live", "brief": BRIEF}).json()
+    result = client.get("/api/runs/" + job["id"]).json()
+
+    assert result["status"] == "failed"
+    assert "unexpected error" in result["error"]
+    assert "campaign ID" in result["error"]
+    assert "private provider payload" not in json.dumps(result)
+    assert "test-secret-key" not in json.dumps(result)

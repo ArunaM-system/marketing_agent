@@ -14,6 +14,10 @@ class ResearchError(Exception):
     pass
 
 
+class InvalidResponseError(ResearchError):
+    """The provider responded, but its payload did not match the expected contract."""
+
+
 def configured():
     return bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
 
@@ -26,11 +30,17 @@ unpublished results, names, testimonials, discounts, prices or guarantees."""
 
 
 def message(client, **payload):
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise ResearchError(
+            "Live research is unavailable because ANTHROPIC_API_KEY is not configured. "
+            "Add it to backend/.env and restart the server."
+        )
     try:
         response = client.post(
             "https://api.anthropic.com/v1/messages",
             headers={
-                "x-api-key": os.environ["ANTHROPIC_API_KEY"].strip(),
+                "x-api-key": api_key,
                 "anthropic-version": "2023-06-01",
             },
             json={
@@ -44,18 +54,32 @@ def message(client, **payload):
     except httpx.HTTPStatusError as error:
         status = error.response.status_code
         hint = {
-            401: "Check the API key.",
-            403: "Check model and web search access.",
-            429: "Rate limit reached. Try later.",
-            400: "Check model, credits and tool access.",
+            400: "Claude rejected the research request. Check the model and web-search configuration.",
+            401: "Claude rejected the API key. Check ANTHROPIC_API_KEY.",
+            403: "Claude denied access. Check model access and web-search permissions.",
+            429: "Claude's rate limit was reached. Wait a moment, then retry.",
         }
-        raise ResearchError(
-            f"Claude returned HTTP {status}. {hint.get(status, 'Try again later.')}"
-        ) from error
-    except (httpx.HTTPError, ValueError) as error:
-        raise ResearchError(
-            "Could not reach Claude or read its response. Check connectivity."
-        ) from error
+        if status in hint:
+            detail = hint[status]
+        elif status >= 500:
+            detail = "Claude is temporarily unavailable. Retry shortly."
+        else:
+            detail = f"Claude research failed (HTTP {status}). Check the provider configuration and retry."
+        raise ResearchError(detail) from error
+    except httpx.TimeoutException as error:
+        raise ResearchError("Claude research timed out. Check your connection and retry.") from error
+    except httpx.HTTPError as error:
+        raise ResearchError("Could not connect to Claude. Check your internet connection and retry.") from error
+    except ValueError as error:
+        raise ResearchError("Claude returned an unreadable response. Retry; if the issue persists, check the model configuration.") from error
+
+
+def _response_content(response, operation):
+    if not isinstance(response, dict) or not isinstance(response.get("content"), list):
+        raise InvalidResponseError(
+            f"Claude returned an invalid {operation} response. Retry; if the issue persists, check the model configuration."
+        )
+    return response["content"]
 
 
 def discover(client, brief: Brief):
@@ -75,11 +99,21 @@ def discover(client, brief: Brief):
             messages=messages,
             tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}],
         )
-        for block in turn["content"]:
+        content = _response_content(turn, "web-search")
+        for block in content:
+            if not isinstance(block, dict):
+                raise InvalidResponseError("Claude returned a malformed web-search result. Retry research.")
             if block.get("type") != "text":
                 continue
+            if not isinstance(block.get("text"), str):
+                raise InvalidResponseError("Claude returned an invalid web-search result. Retry research.")
             refs = []
-            for cite in block.get("citations", []):
+            citations = block.get("citations", [])
+            if not isinstance(citations, list):
+                raise InvalidResponseError("Claude returned malformed source citations. Retry research.")
+            for cite in citations:
+                if not isinstance(cite, dict):
+                    raise InvalidResponseError("Claude returned a malformed source citation. Retry research.")
                 if cite.get("type") != "web_search_result_location":
                     continue
                 try:
@@ -88,8 +122,10 @@ def discover(client, brief: Brief):
                         url=cite["url"],
                         excerpt=(cite.get("cited_text") or "")[:800],
                     )
-                except (ValidationError, KeyError):
-                    continue
+                except (ValidationError, KeyError, TypeError, ValueError) as error:
+                    raise InvalidResponseError(
+                        "Claude returned a malformed source citation. Retry research; if the issue persists, check web-search access."
+                    ) from error
                 if source not in sources:
                     sources.append(source)
                 refs.append(sources.index(source) + 1)
@@ -160,38 +196,50 @@ def research(brief, progress, client):
     schema["$defs"]["Draft"]["properties"]["channel"]["enum"] = brief.channels
     progress(3)
     feedback = ""
+    last_error = None
+    progress(4)
     for _ in range(2):
-        progress(4)
-        response = message(
-            client,
-            max_tokens=8500,
-            messages=[{"role": "user", "content": spec + feedback + "\n" + packet}],
-            tools=[
-                {
-                    "name": "campaign_report",
-                    "description": "Record the campaign for review.",
-                    "input_schema": schema,
-                }
-            ],
-            tool_choice={"type": "tool", "name": "campaign_report"},
-        )
-        progress(5)
         try:
-            data = next(
-                x["input"]
-                for x in response["content"]
-                if x["type"] == "tool_use" and x["name"] == "campaign_report"
+            response = message(
+                client,
+                max_tokens=8500,
+                messages=[{"role": "user", "content": spec + feedback + "\n" + packet}],
+                tools=[
+                    {
+                        "name": "campaign_report",
+                        "description": "Record the campaign for review.",
+                        "input_schema": schema,
+                    }
+                ],
+                tool_choice={"type": "tool", "name": "campaign_report"},
             )
+            content = _response_content(response, "campaign-report")
+            data = next(
+                block["input"]
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and block.get("name") == "campaign_report"
+            )
+            if not isinstance(data, dict):
+                raise ValueError("The campaign-report tool input was not an object.")
             report = Report.model_validate(data)
             report.check_channels(brief)
             validate_evidence(report, sources)
+            progress(5)
             return report, sources
-        except ValidationError as exc:
-            feedback = (
-                " Correct these schema errors: " + str(exc.errors(include_input=False))[:1200]
-            )
-        except (KeyError, StopIteration, ValueError) as exc:
-            feedback = " Return a complete report. " + str(exc)[:500]
-    raise ResearchError(
-        "Claude did not produce a valid campaign after two attempts. Review the brief."
-    )
+        except InvalidResponseError as exc:
+            last_error = exc
+            feedback = " Return a valid campaign_report response. " + str(exc)[:500]
+        except (ValidationError, KeyError, StopIteration, ValueError, TypeError) as exc:
+            last_error = exc
+            if isinstance(exc, ValidationError):
+                errors = exc.errors(include_input=False)
+                feedback = " Correct these schema errors: " + str(errors)[:1200]
+            else:
+                feedback = " Return a complete campaign_report tool call. " + str(exc)[:500]
+    if isinstance(last_error, ValidationError):
+        detail = "Claude returned an invalid campaign report after two attempts. Retry or use brief-only mode."
+    else:
+        detail = "Claude did not return a valid campaign report after two attempts. Retry or use brief-only mode."
+    raise ResearchError(detail) from last_error
