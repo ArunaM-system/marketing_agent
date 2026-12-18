@@ -28,6 +28,7 @@
 .leadform { background:white; padding:24px; width:min(760px,100%); max-height:92vh; overflow:auto; display:grid; gap:16px; }
 .leadfields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .leadfields label { display:grid; gap:5px; font-weight:550; }
+.integrationmap { display:grid; grid-template-columns:1fr 2fr; align-items:center; gap:12px; padding:8px 0; }
 @media(max-width:760px) { .leadtablehead {display:none}.leadrow {grid-template-columns:1fr 1fr;gap:8px}.leadname {grid-column:1/-1}.leadtoolbar select {flex:1}.leadfields {grid-template-columns:1fr} }
 body,
 h1,

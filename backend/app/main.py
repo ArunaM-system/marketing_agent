@@ -17,6 +17,7 @@ from . import claude, store
 from .models import Brief, CHANNELS, Edit, RequestRun, Review
 from .outreach import router
 from .leads import router as leads_router
+from .integrations import router as integrations_router
 from .planner import local_plan
 
 ROOT = Path(__file__).resolve().parents[1]

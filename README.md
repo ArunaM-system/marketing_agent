@@ -42,6 +42,15 @@ login, workspace membership, or per-record tenant authorization. Campaigns, lead
 treated as one trusted local workspace. Do not expose this build as a multi-user service or put different
 customers' data in one instance.
 
+## Stage 5 provider status
+
+The integrations screen exposes a HubSpot-oriented CRM field-mapping scaffold and explicit provider
+status. No HubSpot or SMTP API adapter is active, credentials are not supplied, synchronization and
+sending endpoints fail closed, and no provider success is fabricated. The existing approval/consent/
+opt-out-gated email preview is for manual handoff only; it does not send. Provider delivery, opens and
+clicks are not measured.
+
+
 ## Brief-only and optional Claude live research
 
 Sample and brief-only planning work without an API key. Brief-only mode creates deterministic ideas from
