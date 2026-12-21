@@ -33,7 +33,14 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Adople Campaign Studio", version="1.0.0", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+trusted_hosts = [
+    host.strip()
+    for host in os.getenv(
+        "TRUSTED_HOSTS", "localhost,127.0.0.1,testserver"
+    ).split(",")
+    if host.strip()
+]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
 app.include_router(router)
 app.include_router(leads_router)
 app.include_router(integrations_router)

@@ -44,3 +44,33 @@ def test_empty_states_email_data_and_import_provenance(client):
     imported=client.post("/api/analytics/import",json={"csv":"event,occurred_at,source\nemail_open,2026-01-03T00:00:00Z,verified_provider\n"}).json()
     assert imported["imported"]==1 and imported["source"]=="imported" and imported["imported_at"]
     assert client.get("/api/analytics").json()["email_metrics"]["opens"]==1
+
+
+def test_csv_and_json_exports_match_selected_dashboard_filters(client):
+    first = client.post("/api/runs", json={"mode": "local", "brief": SAMPLE.model_dump()}).json()
+    second_brief = SAMPLE.model_copy(update={"company": "Other Demo Company"})
+    second = client.post("/api/runs", json={"mode": "local", "brief": second_brief.model_dump()}).json()
+    for campaign, company, status in ((first, "First", "Qualified"), (first, "Second", "Converted"), (second, "Other", "New")):
+        client.post("/api/leads", json={"company": company, "industry": "Tools", "source": "Demo", "campaign_id": campaign["id"], "status": status})
+    with client as test:
+        from app.store import database
+        with database() as db:
+            db.execute("UPDATE leads SET created='2026-04-10T12:00:00+00:00' WHERE json_extract(data,'$.company')='First'")
+            db.execute("UPDATE leads SET created='2026-04-12T12:00:00+00:00' WHERE json_extract(data,'$.company')='Second'")
+            db.execute("UPDATE leads SET created='2026-04-11T12:00:00+00:00' WHERE json_extract(data,'$.company')='Other'")
+        params = {"campaign_id": first["id"], "start": "2026-04-10", "end": "2026-04-11"}
+        dashboard = test.get("/api/analytics", params=params)
+        json_export = test.get("/api/analytics/export/json", params=params)
+        csv_export = test.get("/api/analytics/export/csv", params=params)
+        assert dashboard.status_code == json_export.status_code == csv_export.status_code == 200
+        assert json_export.json() == dashboard.json()
+        assert dashboard.json()["kpis"]["total_leads"] == 1
+        rows = {row["metric"]: row for row in __import__("csv").DictReader(csv_export.text.splitlines())}
+        assert rows["total_leads"]["value"] == str(dashboard.json()["kpis"]["total_leads"])
+        assert rows["qualified_leads"]["value"] == str(dashboard.json()["kpis"]["qualified_leads"])
+        assert rows["total_leads"]["period_start"] == params["start"]
+        assert rows["total_leads"]["period_end"] == params["end"]
+        assert rows["total_leads"]["campaign_filter"] == first["id"]
+        for path in ("/api/analytics", "/api/analytics/export/json", "/api/analytics/export/csv"):
+            assert test.get(path, params={"start": "not-a-date"}).status_code == 422
+            assert test.get(path, params={"start": "2026-04-12", "end": "2026-04-10"}).status_code == 422

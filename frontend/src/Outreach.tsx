@@ -83,7 +83,7 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
         consent: true,
         version: r.version,
       });
-      commit(result, 'Verification recorded');
+      commit(result, 'User attestations recorded; not independently verified');
       toggle(false);
     } catch (e) {
       fail((e as Error).message);
@@ -94,13 +94,13 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
   return (
     <>
       <div className="row between wrap section">
-        <h2>Verified recipients</h2>
+        <h2>Recipient records</h2>
         <button onClick={() => toggle(true)}>
           <UserPlus />
           Add recipient
         </button>
       </div>
-      <p>Only independently verified, opted-in destinations can be used for a message handoff.</p>
+      <p>Destinations and consent are recorded from user-provided sources and attestations; the app does not independently verify identity, consent or legal compliance.</p>
       {r.recipients.length ? (
         <div className="card">
           {r.recipients.map((p) => (
@@ -117,16 +117,16 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
               {optouts.some((o) => o.address === p.address) ? (
                 <span className="tag changes">Blocked</span>
               ) : (
-                <span className="tag approved">Consent · {p.consent_date}</span>
+                <span className="tag approved">User-recorded consent · {p.consent_date}</span>
               )}
             </div>
           ))}
         </div>
       ) : (
-        <Empty text="No verified recipients added to this campaign." />
+        <Empty text="No recipient records added to this campaign." />
       )}
       {adding && (
-        <Modal title="Add verified recipient" close={() => toggle(false)}>
+        <Modal title="Record recipient details and attestations" close={() => toggle(false)}>
           <form className="stack" onSubmit={add}>
             <div className="grid2">
               <label>
@@ -167,17 +167,17 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
             </label>
             <div className="grid2">
               <label>
-                Consent date
+                User-recorded consent date
                 <input required type="date" name="consent_date" />
               </label>
               <label>
-                Consent evidence
+                Consent evidence reference (not independently checked)
                 <input required name="proof" maxLength={240} placeholder="Record ID or source" />
               </label>
             </div>
             <label className="checkbox">
-              <input required type="checkbox" />I checked the identity and destination against the
-              source.
+              <input required type="checkbox" />I attest that I checked the identity and destination against the
+              source. This app does not independently verify that check.
             </label>
             <div className="checks">
               <b>Check the applicable outreach rules</b>
@@ -197,13 +197,13 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
               )}
             </div>
             <label className="checkbox">
-              <input required type="checkbox" />I verified opt-in for this company, purpose and channel
-              under {r.brief.policies.join(', ')}.
+              <input required type="checkbox" />I attest that opt-in was obtained for this company, purpose and channel
+              under {r.brief.policies.join(', ')}. This is not independent verification or a legal determination.
             </label>
             <ErrorLine error={error} />
             <button className="primary" disabled={busy}>
               <ShieldCheck />
-              Save verification
+              Save user attestations
             </button>
           </form>
         </Modal>
@@ -211,7 +211,7 @@ export function Recipients({ r, commit, optouts }: { r: Campaign; commit: Commit
     </>
   );
 }
-type Message = { body: string; address: string; digest: string; channel: string };
+type Message = { body: string; address: string; digest: string; channel: string; subject?: string; campaign_id?: string; recipient_id?: string; mode?: string };
 export function Handoff({
   r,
   channel,
@@ -237,16 +237,26 @@ export function Handoff({
     const input = { ...fields, version: r.version };
     try {
       if (!message) {
-        show(await api<Message>(endpoint(r, 'preview'), input));
+        if (channel === 'Email') {
+          const params = new URLSearchParams({ campaign_id: r.id, recipient_id: fields.recipient, sender: fields.sender, postal: fields.postal });
+          show(await api<Message>('/integrations/email/preview?' + params.toString(), {}));
+        } else show(await api<Message>(endpoint(r, 'preview'), input));
       } else {
-        const result = await api<{ message: Message; run: Campaign }>(endpoint(r, 'handoff'), {
-          ...input,
-          digest: message.digest,
-          approved: true,
-        });
-        show(result.message);
-        finish(true);
-        commit(result.run);
+        if (channel === 'Email') {
+          const result = await api<{ notice: string }>('/integrations/email/send', {
+            campaign_id: r.id, recipient_id: fields.recipient, sender: fields.sender, postal: fields.postal,
+            version: r.version, digest: message.digest, approved: true,
+          });
+          finish(true);
+          notify(result.notice);
+        } else {
+          const result = await api<{ message: Message; run: Campaign }>(endpoint(r, 'handoff'), {
+            ...input, digest: message.digest, approved: true,
+          });
+          show(result.message);
+          finish(true);
+          commit(result.run);
+        }
       }
     } catch (e) {
       fail((e as Error).message);
@@ -260,7 +270,7 @@ export function Handoff({
         {!message ? (
           <>
             <label>
-              Verified recipient
+              Recipient with user-recorded attestations
               <select
                 required
                 value={fields.recipient}
@@ -298,11 +308,13 @@ export function Handoff({
         ) : (
           <>
             <b>To {message.address}</b>
+              {message.subject && <p><b>Subject:</b> {message.subject}</p>}
+              {channel === 'Email' && <p className="hint">{message.mode === 'LIVE' ? 'LIVE Brevo preview · approval sends this exact email.' : 'Brevo is not configured; sending is disabled.'}</p>}
             <div className="copybox">{message.body}</div>
             {!done && (
               <label className="checkbox">
                 <input type="checkbox" required />I approve this exact message for this recipient and
-                have checked consent, identity, claims and the monitored reply channel.
+                have checked consent, identity, claims and the monitored reply channel. The app has not independently verified these.
               </label>
             )}
           </>
@@ -312,16 +324,16 @@ export function Handoff({
           <>
             <p className="hint">
               <CheckCircle2 />
-              Approved for manual delivery. Nothing has been sent.
+              {channel === 'Email' ? 'Brevo accepted the email. Delivery is not confirmed.' : 'Approved for manual delivery. Nothing has been sent.'}
             </p>
-            <button type="button" className="primary" onClick={() => copy(message!.body, notify)}>
+            <button type="button" className="primary" onClick={() => channel === 'Email' ? close() : copy(message!.body, notify)}>
               <Copy />
-              Copy final message
+              {channel === 'Email' ? 'Close' : 'Copy final message'}
             </button>
           </>
         ) : (
-          <button className="primary" disabled={busy}>
-            {message ? 'Approve handoff' : 'Preview message'}
+            <button className="primary" disabled={busy || Boolean(message && channel === 'Email' && message.mode !== 'LIVE')}>
+            {message ? channel === 'Email' ? 'Approve and Send Email' : 'Approve handoff' : 'Preview message'}
           </button>
         )}
       </form>

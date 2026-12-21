@@ -444,6 +444,7 @@ def test_verified_handoff_and_optout(client, channel, address, stop):
     ]:
         post(client, r, "recipients", 422, **{**details, **invalid})
     r = post(client, r, "recipients", **details)
+    assert "User attestation recorded (not independently verified)" in r["events"][-1]["action"]
     args = {"recipient": r["recipients"][0]["id"], "sender": "Team", "postal": "42 Example Road"}
     post(client, r, "preview", 409, **args)
     r = approve(client, r, "plan")

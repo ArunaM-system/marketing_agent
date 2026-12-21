@@ -48,12 +48,36 @@ function Listing({
   data,
   queue,
   open,
+  refresh,
 }: {
   data: Workspace;
   queue: boolean;
   open: (id: string, tab?: number, target?: string) => void;
+  refresh: () => Promise<Workspace>;
 }) {
   const [q, search] = useState('');
+  const [jobs, setJobs] = useState<Record<string, { state: string; attempts: number }>>({});
+  const [retrying, setRetrying] = useState('');
+  const [jobError, setJobError] = useState('');
+  useEffect(() => {
+    let active = true;
+    Promise.all(data.runs.filter((r) => r.mode === 'live' && r.status === 'failed').map(async (r) => {
+      try { return [r.id, await api<{ state: string; attempts: number }>('/jobs/' + r.id)] as const; }
+      catch { return [r.id, undefined] as const; }
+    })).then((items) => {
+      if (active) setJobs(Object.fromEntries(items.filter((x): x is readonly [string, { state: string; attempts: number }] => !!x[1])));
+    });
+    return () => { active = false; };
+  }, [data.runs]);
+  async function retry(id: string) {
+    setRetrying(id); setJobError('');
+    try {
+      const job = await api<{ state: string; attempts: number }>('/jobs/' + id + '/retry', {});
+      setJobs((previous) => ({ ...previous, [id]: job }));
+      await refresh();
+    } catch (e) { setJobError((e as Error).message); }
+    finally { setRetrying(''); }
+  }
   const rows = data.runs.filter(
     (r) => r.brief.company.toLowerCase().includes(q.toLowerCase()) && (!queue || count(r) > 0),
   );
@@ -91,12 +115,25 @@ function Listing({
             <div className="grow">
               <b>{r.brief.company}</b>
               <p>
-                {modes[r.mode]} · {date(r.created)}
+            {modes[r.mode]} · {date(r.created)}
+            {r.mode === 'sample' && <span className="tag">DEMO · FICTIONAL</span>}
+            {r.mode === 'local' && <span className="tag">BRIEF ONLY · NO EXTERNAL RESEARCH</span>}
               </p>
             </div>
             <small>{r.status === 'ready' ? count(r) + ' pending' : r.status}</small>
             <ChevronRight />
           </button>
+          {r.mode === 'live' && r.status === 'failed' && jobs[r.id] && (
+            <div className="listrow">
+              <span className="grow">Background job failed · {jobs[r.id].attempts}/2 attempts used</span>
+              {jobs[r.id].state === 'failed' && jobs[r.id].attempts < 2 && (
+                <button disabled={retrying === r.id} onClick={() => void retry(r.id)}>
+                  {retrying === r.id ? 'Retrying…' : 'Retry job'}
+                </button>
+              )}
+              {jobs[r.id].attempts >= 2 && <small>Retry limit reached</small>}
+            </div>
+          )}
           {queue &&
             Object.entries(r.reviews)
               .filter(([, v]) => v.decision !== 'approved')
@@ -113,6 +150,7 @@ function Listing({
               ))}
         </div>
       ))}
+      <ErrorLine error={jobError} />
     </>
   );
 }
@@ -450,7 +488,7 @@ function App() {
           {page === 'Integrations' && <Integrations notify={notify} />}
           {page === 'Analytics' && <Analytics campaigns={workspace.runs} />}
           {(page === 'Campaigns' || page === 'Approvals') && (
-            <Listing key={page} data={workspace} queue={page === 'Approvals'} open={open} />
+            <Listing key={page} data={workspace} queue={page === 'Approvals'} open={open} refresh={refresh} />
           )}
         </div>
       </main>
@@ -527,7 +565,7 @@ function App() {
                 <p>
                   {
                     [
-                      'Start a new brief. Live mode uses Claude web search. Brief-only mode works offline.',
+                'Start a new brief. Live mode uses Claude web search. Brief-only mode works offline. Sample content is fictional and for demonstration only.',
                       'Open a pain point to review its evidence and proposed action.',
                       'Check confidence and source links. Add verified recipients separately for direct messaging.',
                       'Review the weekly tasks, spend proposal and 60-day targets. Reuse the brief to revise the plan.',
@@ -544,7 +582,7 @@ function App() {
                   .catch((e) => notify(e.message))
               }
             >
-              Show sample run
+              Show fictional sample run
             </button>
           </div>
         </Modal>
@@ -570,9 +608,12 @@ function App() {
             <div>
               <h3>Review controls</h3>
               <p>
-                Consent, verification and opt-out checks are always enforced for handoffs. Your team
-                handles delivery, replies and withdrawal requests.
+                Recipient identity and consent are user-recorded attestations, not independently verified legal consent. Check source evidence, local rules and current opt-outs yourself. Your team handles delivery, replies and withdrawal requests.
               </p>
+            </div>
+            <div>
+              <h3>Demo mode labels</h3>
+              <p>MOCK HubSpot changes local demo data only. Brevo email sends real messages when configured and explicitly approved. Sample companies and leads should be fictional; do not use demo data to contact real recipients.</p>
             </div>
             <button onClick={() => go('Opt-outs')}>
               <ShieldCheck />

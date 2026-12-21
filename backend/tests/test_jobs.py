@@ -37,3 +37,24 @@ def test_persistent_job_lifecycle_failure_retry_and_duplicate_prevention(client,
     assert completed["state"] == "completed" and completed["attempts"] == 2
     assert len(attempts) == 2
     assert client.post(f"/api/jobs/{campaign_id}/retry").status_code == 409
+
+
+def test_retry_is_workspace_scoped_and_requires_eligible_failed_job(client, monkeypatch):
+    from conftest import register
+    from app.store import database
+
+    brief = SAMPLE.model_copy(update={"website": "https://example.org"})
+    monkeypatch.setattr(claude, "research", lambda *args, **kwargs: (_ for _ in ()).throw(claude.ResearchError("Temporary failure")))
+    campaign = client.post("/api/runs", json={"mode": "live", "brief": brief.model_dump()}).json()
+    campaign_id = campaign["id"]
+    assert client.get(f"/api/jobs/{campaign_id}").json()["state"] == "failed"
+    with database() as db:
+        db.execute("UPDATE jobs SET attempts=2 WHERE campaign_id=?", (campaign_id,))
+    assert client.post(f"/api/jobs/{campaign_id}/retry").status_code == 409
+    other = TestClient(app)
+    try:
+        register(other, "other-owner@example.org")
+        assert other.get(f"/api/jobs/{campaign_id}").status_code == 404
+        assert other.post(f"/api/jobs/{campaign_id}/retry").status_code == 404
+    finally:
+        other.close()

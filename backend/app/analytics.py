@@ -17,7 +17,13 @@ def build_report(campaign_id="", start="", end=""):
     with database() as db:
         campaigns = {r["id"]: r for r in (json.loads(row[0]) for row in db.execute("SELECT data FROM campaigns WHERE workspace_id=?", (tenant,)))}
         leads = [json.loads(d) | {"created_at": c, "updated_at": u} for d,c,u in db.execute("SELECT data,created,updated FROM leads WHERE workspace_id=?", (tenant,))]
-        events = [dict(event=e,campaign_id=c,lead_id=l,source=s,occurred_at=t,**json.loads(d)) for e,c,l,s,t,d in db.execute("SELECT event,campaign_id,lead_id,source,occurred,data FROM analytics_events WHERE workspace_id=?", (tenant,))]
+        events = []
+        for event, campaign, lead, source, occurred, payload in db.execute(
+            "SELECT event,campaign_id,lead_id,source,occurred,data FROM analytics_events WHERE workspace_id=?",
+            (tenant,),
+        ):
+            events.append({**json.loads(payload), "event": event, "campaign_id": campaign,
+                           "lead_id": lead, "source": source, "occurred_at": occurred})
     if campaign_id and campaign_id not in campaigns: raise HTTPException(404,"Campaign not found.")
     def within(value):
         day=value[:10]
@@ -34,17 +40,28 @@ def build_report(campaign_id="", start="", end=""):
         if campaign_id and campaign_id!=key: continue
         group=[x for x in leads if x.get("campaign_id")==key]; n=len(group); q=sum(x.get("status")=="Qualified" for x in group); conv=sum(x.get("status")=="Converted" for x in group)
         comparisons.append({"campaign_id":key,"campaign":campaign["brief"]["company"],"leads":n,"qualified":q,"converted":conv,"qualification_rate":pct(q,n),"customer_conversion_rate":pct(conv,n)})
-    return {"period":{"start":start or None,"end":end or None,"timezone":"UTC","basis":"Lead creation timestamp and event occurrence timestamp"},"campaign_filter":campaign_id or None,"source":"Application lead records and stored/imported events","kpis":{"total_leads":total,"qualified_leads":qualified,"unqualified_leads":unqualified,"converted_leads":converted,"qualification_rate_percent":pct(qualified,total),"customer_conversion_rate_percent":pct(converted,total),"qualification_denominator":"All leads created in selected period","customer_conversion_denominator":"All leads created in selected period"},"source_performance":list(sources.values()),"campaign_comparison":comparisons,"activity":events,"email_metrics":{"sent":sum(x["event"]=="email_sent" for x in events),"delivered":sum(x["event"]=="email_delivered" for x in events),"opens":sum(x["event"]=="email_open" for x in events),"clicks":sum(x["event"]=="email_click" for x in events),"notice":"Only imported or verified provider events count; none are inferred."}}
+    sync=[x for x in events if x["event"]=="crm_sync"]
+    email_simulated=sum(x["event"]=="email_simulated" for x in events)
+    email_accepted=sum(x["event"]=="email_sent" for x in events)
+    return {"period":{"start":start or None,"end":end or None,"timezone":"UTC","basis":"Lead creation timestamp and event occurrence timestamp"},"campaign_filter":campaign_id or None,"source":"Application lead records and stored/imported events","kpis":{"total_leads":total,"qualified_leads":qualified,"unqualified_leads":unqualified,"converted_leads":converted,"qualification_rate_percent":pct(qualified,total),"customer_conversion_rate_percent":pct(converted,total),"qualification_denominator":"All leads created in selected period","customer_conversion_denominator":"All leads created in selected period"},"source_performance":list(sources.values()),"campaign_comparison":comparisons,"activity":events,"crm_metrics":{"sync_success":sum(x.get("status")=="success" for x in sync),"sync_failed":sum(x.get("status")=="failed" for x in sync),"notice":"Counts reflect recorded synchronization operations; MOCK operations are labelled simulated."},"email_metrics":{"sent":email_accepted,"failed":sum(x["event"]=="email_failed" for x in events),"delivered":sum(x["event"]=="email_delivered" for x in events),"opens":sum(x["event"]=="email_open" for x in events),"clicks":sum(x["event"]=="email_click" for x in events),"simulated":email_simulated,"notice":"Sent counts are messages accepted by Brevo, not confirmed delivered; delivery/open/click counts require attributed provider events or imports."}}
+
+
+def filtered_report(campaign_id="", start="", end=""):
+    for value in (start, end):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError as exc:
+                raise HTTPException(422, "Dates must use YYYY-MM-DD.") from exc
+    if start and end and start > end:
+        raise HTTPException(422, "Start date must not be after end date.")
+    return build_report(campaign_id, start, end)
 
 
 @router.get("")
 def dashboard(campaign_id: str = "", start: str = "", end: str = ""):
-    for value in (start,end):
-        if value:
-            try: datetime.strptime(value,"%Y-%m-%d")
-            except ValueError as exc: raise HTTPException(422,"Dates must use YYYY-MM-DD.") from exc
-    if start and end and start>end: raise HTTPException(422,"Start date must not be after end date.")
-    result=build_report(campaign_id,start,end); k=result["kpis"]; rec=[]
+    result = filtered_report(campaign_id, start, end)
+    k=result["kpis"]; rec=[]
     measured=[x for x in result["campaign_comparison"] if x["qualification_rate"] is not None]
     if len(measured)>1:
         best=max(measured,key=lambda x:x["qualification_rate"]); rec.append({"kind":"Measured comparison","recommendation":f"Review {best['campaign']} for potentially reusable practices.","evidence":f"{best['qualification_rate']}% qualified ({best['qualified']}/{best['leads']}) in the selected period.","hypothesis":False})
@@ -95,11 +112,11 @@ def import_metrics(data: dict):
 
 @router.get("/export/csv")
 def export_csv(campaign_id: str = "", start: str = "", end: str = ""):
-    data=build_report(campaign_id,start,end); out=io.StringIO(); writer=csv.DictWriter(out,fieldnames=["metric","value","period_start","period_end","source"]);writer.writeheader()
-    for key,value in data["kpis"].items(): writer.writerow({"metric":key,"value":value,"period_start":start,"period_end":end,"source":data["source"]})
+    data=filtered_report(campaign_id,start,end); out=io.StringIO(); writer=csv.DictWriter(out,fieldnames=["metric","value","period_start","period_end","campaign_filter","source"]);writer.writeheader()
+    for key,value in data["kpis"].items(): writer.writerow({"metric":key,"value":value,"period_start":start,"period_end":end,"campaign_filter":data["campaign_filter"] or "all","source":data["source"]})
     return Response(out.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=campaign-kpis.csv"})
 
 
 @router.get("/export/json")
 def export_json(campaign_id: str = "", start: str = "", end: str = ""):
-    return build_report(campaign_id,start,end)
+    return dashboard(campaign_id, start, end)

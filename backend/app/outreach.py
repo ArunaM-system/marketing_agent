@@ -94,7 +94,7 @@ def add_recipient(key: str, data: Recipient):
         item = data.model_dump(mode="json", exclude={"version"})
         run["recipients"].append(dict(item, id=uuid4().hex, created=now()))
         run["events"].append(
-            dict(time=now(), action="Verification and consent recorded", item=data.channel)
+            dict(time=now(), action="User attestation recorded (not independently verified)", item=data.channel)
         )
     return run
 
@@ -104,7 +104,7 @@ def make_preview(db, run, data):
         raise HTTPException(409, "Use a current, non-sample report.")
     person = next((r for r in run["recipients"] if r["id"] == data.recipient), None)
     if not person or not person["consent"] or not person["verified"]:
-        raise HTTPException(409, "A verified recipient with consent is required.")
+        raise HTTPException(409, "A recipient with user-recorded consent and identity attestations is required.")
     blocked(db, person["address"])
     channel = person["channel"]
     if any(run["reviews"][key]["decision"] != "approved" for key in ["plan", channel]):

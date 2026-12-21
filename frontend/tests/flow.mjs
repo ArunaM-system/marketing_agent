@@ -47,8 +47,8 @@ try {
   const click = (name, root) => button(name, root).click();
   const has = (s) => page.getByText(s, { exact: true }).first().waitFor({ state: 'visible' });
   const modal = page.getByRole('dialog');
-  const approve = async (label) => {
-    await click(label);
+  const approve = async (label, root = page) => {
+    await click(label, root);
     await modal.getByLabel('Reviewer name').fill('Test reviewer');
     await modal.getByRole('checkbox').check();
     await click('Confirm approval', modal);
@@ -58,6 +58,10 @@ try {
   await page.getByLabel('Email address').fill('playwright-owner@example.org');
   await page.getByLabel('Password').fill('PlaywrightPass123');
   await click('Create account');
+  await click('How it works');
+  await click('Show fictional sample run', modal);
+  await click('How it works');
+  await click('Show fictional sample run', modal);
   await has('Sample run');
   await page.getByRole('textbox', { name: 'New workspace' }).fill('Owner private workspace');
   await click('Create workspace');
@@ -104,18 +108,20 @@ try {
   assert.equal(await secondPage.getByText('Lakeside Studio', { exact: true }).count(), 0);
   assert.equal(await secondPage.evaluate(async (id) => (await fetch('/api/runs/' + id)).status, ownerCampaignId), 404);
   await second.close();
-  await has('Assumption · validate');
+  await page.getByRole('complementary').getByRole('button', { name: 'Campaigns', exact: true }).click();
+  await page.getByRole('button', { name: /Lakeside Studio/ }).first().click();
+  await has('Brief only');
   await click('30-day plan');
   await approve('Review plan');
-  await click('Drafts 1');
-  await approve('Review draft');
-  await click('Edit');
+  await page.locator('.tabs').getByRole('button', { name: /^Drafts/ }).click();
+  await approve('Review draft', page.locator('#item-Email'));
+  await click('Edit', page.locator('#item-Email'));
   await page
     .getByLabel('Draft body')
     .fill('Subject: Your design enquiry\n\nHello {{first_name}}, would you like a quote?');
   await click('Save draft');
   await has('Needs review');
-  await approve('Review draft');
+  await approve('Review draft', page.locator('#item-Email'));
   await click('Decision-makers');
   await click('Add recipient');
   for (const [name, value] of Object.entries({
@@ -128,19 +134,24 @@ try {
     await modal.locator('[name="' + name + '"]').fill(value);
   }
   for (const input of await modal.getByRole('checkbox').all()) await input.check();
-  await click('Save verification');
+  await modal.getByText(/This app does not independently verify that check/).waitFor();
+  await modal.getByText(/not independent verification or a legal determination/).waitFor();
+  await click('Save user attestations');
   await modal.waitFor({ state: 'hidden' });
-  await click('Drafts 1');
+  await has('User-recorded consent · 2024-12-01');
+  await page.locator('.tabs').getByRole('button', { name: /^Drafts/ }).click();
   await click('Prepare handoff');
-  await modal.locator('select').selectOption({ index: 1 });
+  await modal.getByLabel('Recipient with user-recorded attestations').selectOption({ index: 1 });
   await modal.getByLabel('Sender name').fill('Reviewer');
   await modal.getByLabel('Business postal address').fill('100 Example Street');
   await click('Preview message');
   await modal.getByText(/Hello Test,/).waitFor();
+  await has('Brevo is not configured; sending is disabled.');
+  await modal.getByText('Brevo is not configured; sending is disabled.').waitFor();
+  await modal.getByText(/The app has not independently verified these/).waitFor();
   await modal.getByRole('checkbox').check();
-  await click('Approve handoff');
-  await has('Approved for manual delivery. Nothing has been sent.');
-  await click('Close');
+  await modal.getByRole('button', { name: 'Approve and Send Email', exact: true }).isDisabled();
+  await modal.getByRole('button', { name: 'Close', exact: true }).last().click();
   await click('Opt-outs');
   await page.getByLabel('Email address or phone number').fill('TEST@example.org');
   await click('Block destination');
@@ -157,6 +168,51 @@ try {
   assert.ok(json.report.research_findings.some((finding) => finding.category === 'customer_pain_point'));
   assert.ok(json.report.marketing_strategy.segment_priorities.length);
   assert.ok(json.report.quality_warnings);
+  await click('Analytics');
+  await page.getByLabel('Campaign', { exact: true }).selectOption(ownerCampaignId);
+  await page.getByLabel('From (UTC)').fill('2026-01-01');
+  await page.getByLabel('To (UTC)').fill('2026-12-31');
+  await page.getByText('Total leads', { exact: true }).waitFor();
+  const analyticsFilters = new URLSearchParams({ campaign_id: ownerCampaignId, start: '2026-01-01', end: '2026-12-31' });
+  const dashboardAnalytics = await page.evaluate(async (query) => (await fetch('/api/analytics?' + query)).json(), analyticsFilters.toString());
+  const jsonAnalytics = await page.evaluate(async (query) => (await fetch('/api/analytics/export/json?' + query)).json(), analyticsFilters.toString());
+  assert.deepEqual(jsonAnalytics, dashboardAnalytics, 'JSON analytics export must match dashboard filters/data');
+  const csvAnalytics = await page.evaluate(async (query) => (await fetch('/api/analytics/export/csv?' + query)).text(), analyticsFilters.toString());
+  assert.match(csvAnalytics, /campaign_filter/);
+  assert.match(csvAnalytics, new RegExp(ownerCampaignId));
+  assert.match(csvAnalytics, /2026-01-01/);
+  assert.match(csvAnalytics, /2026-12-31/);
+  const [analyticsDownload] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'JSON report' }).click()]);
+  assert.equal(analyticsDownload.suggestedFilename(), 'campaign-kpis.json');
+  const downloadedAnalytics = JSON.parse(await readFile(await analyticsDownload.path(), 'utf8'));
+  assert.deepEqual(downloadedAnalytics, dashboardAnalytics);
+  const [csvDownload] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'CSV report' }).click()]);
+  assert.equal(csvDownload.suggestedFilename(), 'campaign-kpis.csv');
+  const downloadedCsv = await readFile(await csvDownload.path(), 'utf8');
+  assert.match(downloadedCsv, new RegExp(ownerCampaignId));
+  assert.match(downloadedCsv, /2026-01-01/);
+  assert.match(downloadedCsv, /2026-12-31/);
+  await click('Campaigns');
+  await page.route('**/api/workspace', async (route) => {
+    const response = await route.fetch();
+    const workspace = await response.json();
+    const run = workspace.runs.find((item) => item.id === ownerCampaignId);
+    run.mode = 'live'; run.status = 'failed';
+    await route.fulfill({ response, json: workspace });
+  });
+  await page.route('**/api/jobs/' + ownerCampaignId, async (route) => route.fulfill({ json: { id: 'demo-job', campaign_id: ownerCampaignId, state: 'failed', attempts: 1, error: 'Example failure' } }));
+  await page.route('**/api/jobs/' + ownerCampaignId + '/retry', async (route) => {
+    assert.equal(route.request().method(), 'POST');
+    await route.fulfill({ json: { id: 'demo-job', campaign_id: ownerCampaignId, state: 'pending', attempts: 1, error: '' } });
+  });
+  await page.reload();
+  await page.getByText('Background job failed · 1/2 attempts used', { exact: true }).waitFor();
+  await click('Retry job');
+  await has('Background job failed · 1/2 attempts used');
+  await page.unroute('**/api/workspace');
+  await page.unroute('**/api/jobs/' + ownerCampaignId);
+  await page.unroute('**/api/jobs/' + ownerCampaignId + '/retry');
+  await page.reload();
   await click('Export report');
   await page.evaluate(() => { window.__printCalled = false; window.print = () => { window.__printCalled = true; }; });
   await click('Print or save as PDF');

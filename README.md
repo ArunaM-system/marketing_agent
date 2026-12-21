@@ -4,7 +4,19 @@ A complete React and TypeScript frontend with a Python FastAPI backend. Built fr
 
 ## Run on Windows
 
-Requires Python 3.11 or later. Extract the ZIP and double-click `Start-Windows.cmd`, or run `python start.py`. The launcher installs pinned Python packages in a project virtual environment on first use, starts FastAPI on `127.0.0.1:8000` and opens the browser. Use `python start.py --port 8080` for a different port. Install Python 3.11 or later if the `python` command is missing.
+Requires Python 3.11 or later. Extract the ZIP and double-click `Start-Windows.cmd`, or run `python start.py`. The launcher installs pinned Python packages in a project virtual environment on first use, starts FastAPI on `127.0.0.1:8000` and opens the browser. Use `python start.py --port 8080` for a different port. Install Python 3.11 or later if the `python` command is missing. Sign in or create a workspace account at first launch; demo/sample data is stored in that authenticated local workspace. For setup without the launcher, from the project root use `python -m pip install -r backend/requirements.txt`, then `python start.py`.
+
+## Client demo quick start
+
+1. Run `python start.py`, sign in, and create a **new workspace** named `Client Demo`. Keep the service on loopback. Use this clean workspace to keep demo records separate.
+2. Open **How it works** and select **Show fictional sample run**. Explain that the sample is fictional and its insights are labelled assumptions. Create another campaign with **New campaign → Brief only** to demonstrate campaign generation without a live research/API call. Approve the plan and selected drafts to show the review flow.
+3. Open **Integrations** and select **Create fictional demo data** under MOCK HubSpot. This creates three idempotent fictional leads using reserved `.test` email addresses, marks them SYNTHETIC DEMO ONLY with no consent, and syncs them to the local MOCK contact list. Click **View MOCK contacts** or **View MOCK contacts · 3**. No HubSpot call is made; this action does not create real contacts or authorize email.
+4. Open **Leads** to show fictional company records, heuristic scores, verification labels, and MOCK sync status. Explain that the score is a transparent heuristic, not a validated prediction. Show CSV/JSON export if useful; the demo records have no consent and must not be contacted.
+5. Open **Analytics**, choose the demo campaign if applicable, and set the UTC date range to include today. Show lead counts, source, recorded activity, and CSV/JSON exports. Empty conversions are expected until demo lead statuses are changed; do not present synthetic metrics as real campaign results.
+6. For a **live Brevo test only**, use a mailbox you control and click **Send Test Email** on Integrations. This sends a real email. For campaign email, use a separate real recipient only with valid permission and after previewing and explicitly approving the exact message. Never use `.test` demo contacts, sample data, or client details for live sends. Check Brevo **Transactional → Email → Logs**; accepted does not mean delivered.
+7. Demonstrate **Opt-outs** using a separate synthetic address such as `stop@example.test`; show that future sends to an opted-out address are blocked. Do not use a real client address unless they request it. Reset for another audience by using another workspace; do not delete the SQLite database unless intentionally erasing all local workspaces and records.
+
+For optional live research, configure an Anthropic key as described below; it is billed usage, is not needed for the walkthrough, and should not be enabled without explicit approval. HubSpot remains MOCK; Brevo email setup is described below.
 
 ## Stage 2 marketing intelligence
 
@@ -43,13 +55,31 @@ rows are preserved byte-for-byte and assigned to an inaccessible-to-new-users le
 Schema changes are tracked by ordered SQLite migrations. Claude execution still uses FastAPI
 `BackgroundTasks`; this is **not a durable queue** and does not survive process loss as resumable work.
 
-## Stage 5 provider status
+## MOCK CRM and Brevo email integrations
 
-The integrations screen exposes a HubSpot-oriented CRM field-mapping scaffold and explicit provider
-status. No HubSpot or SMTP API adapter is active, credentials are not supplied, synchronization and
-sending endpoints fail closed, and no provider success is fabricated. The existing approval/consent/
-opt-out-gated email preview is for manual handoff only; it does not send. Provider delivery, opens and
-clicks are not measured.
+HubSpot remains local **MOCK** mode. Transactional email can be sent through Brevo after explicit
+approval of the exact preview. The app does not implement delivery webhooks, so provider acceptance
+must not be interpreted as delivery.
+
+Qualified leads (status `Qualified`, heuristic score ≥65, valid email) can be upserted into a local,
+workspace-isolated mock contact list matched by normalized email. Create/update sync status and retries
+are recorded as **MOCK** activity. Email previews use the human-reviewed plan/draft workflow, exact
+content digest, recipient verification, recorded consent and current workspace opt-out checks. An owner
+must explicitly approve the exact preview before sending. Duplicate attempts are blocked, including
+ambiguous timeouts; check Brevo activity before any manual resend. Provider acceptance does not confirm
+delivery, and delivery/open/click webhooks are not implemented. Authentication, CSRF protection, and
+workspace isolation apply to every integration route.
+
+Copy `backend/.env.example` to `backend/.env` and set `BREVO_API_KEY`, `BREVO_FROM_EMAIL`, and optionally
+`BREVO_FROM_NAME` to enable live email. Authenticate the sender domain and verify the sender in Brevo
+first. The key is read only by the backend; never place it in frontend variables or commit it. The
+Integrations screen's test-email action sends a real message. Sending requires an owner account, an
+approved exact preview, verified recipient/consent attestations, and a fresh workspace opt-out check.
+Retries are blocked after any provider attempt because a timeout can occur after Brevo accepted a
+message; check Brevo activity before any manual resend. Replies containing UNSUBSCRIBE must be monitored
+and added to workspace opt-outs. Delivery/open/click webhook ingestion is not implemented. Continue to
+set `SESSION_SECRET_KEY` for authenticated production sessions. `ANTHROPIC_API_KEY` is optional and used
+only for separate live research.
 
 ## Stage 6 measurement
 
@@ -101,7 +131,7 @@ Live mode calls Anthropic's Messages API with web search. Review all sources and
 
 ## Message handoffs
 
-The app does not send, publish, schedule or buy. It creates one handoff preview for a manually selected, verified recipient. Email and WhatsApp previews require a consent record, approval of the plan and draft, sender details, a postal address and a fresh opt-out check. Users must verify destination, consent, claims, policy and local rules before manually delivering any message. Opt-out footers are added to previews, and unresolved placeholders block handoff.
+The app does not send, publish, schedule or buy. It creates one handoff preview for a manually selected recipient with user-recorded identity and consent attestations. Those attestations and their entered sources are not independently verified by the app and do not establish legal consent or compliance. Email and WhatsApp previews require the recorded attestations, approval of the plan and draft, sender details, a postal address and a fresh workspace opt-out check. Users remain responsible for independently checking destination, consent evidence, claims, policy and local rules before any manual delivery. Opt-out footers are added to previews, and unresolved placeholders block handoff.
 
 ## Protect the workspace
 
